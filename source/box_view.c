@@ -80,13 +80,13 @@ static void draw_checker(int x, int y, int w, int h, u16 a, u16 b) {
 }
 static const char* gender_str(uint8_t g) { return g == 0 ? " M" : g == 1 ? " F" : ""; }
 
-void boxview_panel(const PkMon* p, const char* owner, int nchosen, bool sel_chosen) {
+void boxview_panel(const PkMon* p, const char* owner, int nchosen, bool sel_chosen, bool show_team) {
   ui_panel(0, 0, BV_PANEL_W, 160, UI_PANEL, UI_BORDER);
 
-  /* owner + N/6 picked count at the top */
+  /* owner (+ N/6 picked count for the mix picker) */
   char hdr[20]; ui_truncate(hdr, owner ? owner : "", 9);
   ui_text(4, 2, UI_TITLE, hdr);
-  { char cnt[8]; siprintf(cnt, "%d/6", nchosen); ui_text(4, 12, nchosen ? UI_OK : UI_WARN, cnt); }
+  if (show_team) { char cnt[8]; siprintf(cnt, "%d/6", nchosen); ui_text(4, 12, nchosen ? UI_OK : UI_WARN, cnt); }
 
   /* checkered "monitor" backdrop behind the icon */
   draw_checker(5, 26, 66, 50, RGB15(23, 23, 25), RGB15(28, 28, 30));
@@ -94,7 +94,7 @@ void boxview_panel(const PkMon* p, const char* owner, int nchosen, bool sel_chos
   if (!p || p->species == 0) { ui_text(16, 84, UI_DIM, "(empty)"); return; }
 
   const u16* icon = mon_icon_for(p->species);
-  if (icon) { if (sel_chosen) ui_icon32(22, 28, icon); else ui_icon32_grey(22, 28, icon); }
+  if (icon) { if (!show_team || sel_chosen) ui_icon32(22, 28, icon); else ui_icon32_grey(22, 28, icon); }
 
   char buf[40];
   siprintf(buf, "No.%u", (unsigned)pk_national_no(p->species));
@@ -110,5 +110,5 @@ void boxview_panel(const PkMon* p, const char* owner, int nchosen, bool sel_chos
   ui_text(4, 128, UI_DIRCLR, "Item");
   char it[24]; ui_truncate(it, p->heldItem ? pk_item_name(p->heldItem) : "-", 9);
   ui_text(4, 138, UI_TEXT, it);
-  ui_text(4, 150, sel_chosen ? UI_OK : UI_DIM, sel_chosen ? "(in team)" : "(out)");
+  if (show_team) ui_text(4, 150, sel_chosen ? UI_OK : UI_DIM, sel_chosen ? "(in team)" : "(out)");
 }

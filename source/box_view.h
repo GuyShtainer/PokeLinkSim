@@ -30,8 +30,10 @@ void boxview_wallpaper(int wp);
 /* The tan ◄ box-name ► banner across the top of the grid region. */
 void boxview_banner(const char* name);
 
-/* The left PKMN DATA panel: owner + N/6 picked count, the hovered mon's icon
- * (greyed when not picked), No./name/Lv/gender/item. p NULL/empty -> "(empty)". */
-void boxview_panel(const PkMon* p, const char* owner, int nchosen, bool sel_chosen);
+/* The left PKMN DATA panel: owner, the hovered mon's icon, No./name/Lv/gender/item.
+ * p NULL/empty -> "(empty)". When `show_team` (the mix picker), also shows the N/6
+ * picked count and an (in team)/(out) line, and greys the icon when not picked; when
+ * false (the trade single-pick) those are omitted and the icon is always full-colour. */
+void boxview_panel(const PkMon* p, const char* owner, int nchosen, bool sel_chosen, bool show_team);
 
 #endif /* BOX_VIEW_H */

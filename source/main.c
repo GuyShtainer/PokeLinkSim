@@ -854,11 +854,11 @@ static void ensure_loaded(int s) {
   g_loaded = s;
 }
 
-/* Read save s's 14 box-wallpaper ids (PC offset 0x83C2) into wp[14]; 0 (Forest) on
- * failure. Only ~14 bytes, so no full 35 KB PC reassembly needed. */
-static void read_box_wallpapers(int s, uint8_t wp[14]) {
+/* Read the resident save's 14 box-wallpaper ids (PC offset 0x83C2) into wp[14]; 0
+ * (Forest) on failure. Only ~14 bytes, so no full 35 KB PC reassembly needed. */
+static void read_box_wallpapers(int slot, uint8_t wp[14]) {
   for (int i = 0; i < 14; i++) wp[i] = 0;
-  pc_read_range(g_save, g_mslot[s], 0x83C2u, 14u, wp);
+  pc_read_range(g_save, slot, 0x83C2u, 14u, wp);
 }
 
 /* ---- PokeDNA-look modal PC-box picker (mix multi-select) -----------------------
@@ -870,7 +870,7 @@ static void read_box_wallpapers(int s, uint8_t wp[14]) {
  * returns to the party view. */
 static void box_pick_modal(int s, const char* owner) {
   ensure_loaded(s);
-  uint8_t wpid[14]; read_box_wallpapers(s, wpid);
+  uint8_t wpid[14]; read_box_wallpapers(g_mslot[s], wpid);
   int box = g_curbox[s], cur = 0, bob = 0, frame = 0, tick = 0;
   read_box_into(g_save, g_mslot[s], box);
   boxoam_enter();
@@ -889,7 +889,7 @@ static void box_pick_modal(int s, const char* owner) {
     if (rdr_panel) {
       const PkMon* m = g_boxmons[cur].species ? &g_boxmons[cur] : NULL;
       bool ch = chosen_find(s, TP_PC, (uint8_t)box, (uint8_t)cur) >= 0;
-      boxview_panel(m, owner, g_nchosen[s], ch);
+      boxview_panel(m, owner, g_nchosen[s], ch, true /*show_team*/);
       if (warn) ui_text(4, 150, UI_DANGER, warn);          /* overwrite the panel bottom line */
       rdr_panel = false;
     }
@@ -940,6 +940,68 @@ static void box_pick_modal(int s, const char* owner) {
   }
   boxoam_exit();
   g_curbox[s] = box;
+}
+
+/* PokeDNA-look modal PC-box picker for the TRADE flow (single pick). The save must be
+ * resident in g_save; `slot` is its save slot. Returns 1 with *out set (TLOC_BOX) when
+ * a mon is picked, or 0 when the user backs out (B / L / R) to the party view. */
+static int box_trade_modal(int slot, const char* owner, TradeLoc* out) {
+  uint8_t wpid[14]; read_box_wallpapers(slot, wpid);
+  int box = 0, cur = 0, bob = 0, frame = 0, tick = 0;
+  read_box_into(g_save, slot, box);
+  boxoam_enter();
+  boxoam_load_box(g_boxmons);
+  bool rdr_chrome = true, rdr_panel = true;
+  while (1) {
+    if (rdr_chrome) {
+      ui_clear();
+      char bn[16]; siprintf(bn, "BOX %d", box + 1);
+      boxview_wallpaper(wpid[box]);
+      boxview_banner(bn);
+      ui_text(BV_WP_X + 2, 152, UI_DIM, "A pick SEL stat <>box B/L/R");
+      rdr_chrome = false; rdr_panel = true;
+    }
+    if (rdr_panel) {
+      const PkMon* m = g_boxmons[cur].species ? &g_boxmons[cur] : NULL;
+      boxview_panel(m, owner, 0, true, false /*single pick: no team count*/);
+      rdr_panel = false;
+    }
+    boxoam_cursor(cur, false);
+    vsync(); sfx_tick();
+    if (++tick >= 32) { tick = 0; frame ^= 1; bob ^= 1; boxoam_set_frame(frame); boxoam_set_bob(bob); }
+    boxoam_commit();
+    u16 mv  = key_repeat(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
+    u16 hit = key_hit(KEY_A | KEY_B | KEY_SELECT | KEY_L | KEY_R);
+    if (!mv && !hit) continue;
+
+    if (hit & (KEY_B | KEY_L | KEY_R)) { boxoam_exit(); return 0; }   /* back to party */
+    else if (hit & KEY_SELECT) {
+      if (g_boxmons[cur].species) {
+        boxoam_suspend();
+        render_mon_stats(&g_boxmons[cur], owner, true); wait_keys(KEY_B | KEY_SELECT);
+        boxoam_resume();
+        rdr_chrome = true;
+      }
+    } else if (hit & KEY_A) {
+      if (g_boxmons[cur].species) {
+        out->kind = TLOC_BOX; out->box = (uint8_t)box; out->bslot = (uint8_t)cur; out->pslot = 0;
+        boxoam_exit(); return 1;
+      }
+    } else {
+      int col = cur % 6, row = cur / 6;
+      if (mv & KEY_LEFT) {
+        if (col > 0) cur--;
+        else { box = (box + G3_TOTAL_BOXES - 1) % G3_TOTAL_BOXES; read_box_into(g_save, slot, box);
+               boxoam_load_box(g_boxmons); cur = row * 6 + 5; frame = 0; tick = 0; rdr_chrome = true; }
+      } else if (mv & KEY_RIGHT) {
+        if (col < 5) cur++;
+        else { box = (box + 1) % G3_TOTAL_BOXES; read_box_into(g_save, slot, box);
+               boxoam_load_box(g_boxmons); cur = row * 6; frame = 0; tick = 0; rdr_chrome = true; }
+      } else if (mv & KEY_UP)   { cur = (row > 0) ? cur - 6 : cur + 24; }
+      else if (mv & KEY_DOWN)   { cur = (row < 4) ? cur + 6 : cur - 24; }
+      rdr_panel = true;
+    }
+  }
 }
 
 /* Pick BOTH saves' teams on one screen. False = user cancelled the whole mix. */
@@ -1351,55 +1413,32 @@ static bool trade_pick_mon(const char* path, const BrEntry* e, TradeLoc* out_loc
   }
   char owner[20]; siprintf(owner, "%s %s", e->trainer, trade_tag(e));
 
-  int view = (first < 0) ? TP_PC : TP_PARTY;   /* no party mon -> open the PC straight away */
-  int cur  = (first < 0) ? 0 : first;          /* party cursor                              */
-  int curbox = 0, bcur = 0;
-  if (view == TP_PC) read_box_into(g_save, slot, curbox);
+  /* No party mon -> straight to the PC-box picker (B there cancels the trade). */
+  if (first < 0) return box_trade_modal(slot, owner, out_loc) == 1;
+
+  int cur = first;                              /* party cursor */
   bool dirty = true;
   while (1) {
     if (dirty) {
       ui_clear();
       ui_text(2, 0, UI_TITLE, "PICK A POKEMON");
       { char ob[16]; ui_truncate(ob, owner, 14); ui_text(140, 0, UI_DIM, ob); }
-      if (view == TP_PARTY) {
-        for (int i = 0; i < 6; i++) {
-          int x = 8 + i * 38, y = 40;
-          if (i == cur) m3_frame(x - 2, y - 2, x + 34, y + 44, UI_TITLE);
-          if (!occ[i]) continue;
-          draw_mon32(x, y, g_party[i].species, false);
-          char lab[8]; siprintf(lab, "Lv%d", g_party[i].level);
-          ui_text(x, y + 34, UI_TEXT, lab);
-        }
-        const PkMon* f = occ[cur] ? &g_party[cur] : NULL;
-        if (f) {
-          char l[40];
-          ui_text(8, 100, UI_TITLE, gen3_species_name(f->species));
-          siprintf(l, "Lv%d  %s", f->level, pk_nature_name(f->nature));
-          ui_text(8, 112, UI_DIM, l);
-        } else {
-          ui_text(8, 100, UI_DIM, "(no party) - L/R opens PC");
-        }
-        ui_text(2, FOOT_Y, UI_DIM, "A pick  L/R PC  SEL stats  B");
-      } else {
-        char line[40];
-        siprintf(line, "PC BOX %d", curbox + 1);
-        ui_text(2, 18, UI_TITLE, line);
-        for (int sl = 0; sl < G3_IN_BOX; sl++) {     /* 6x5 box grid */
-          int col = sl % 6, row = sl / 6;
-          int x = 8 + col * 22, y = 32 + row * 18;
-          if (sl == bcur) m3_frame(x - 1, y - 1, x + 17, y + 17, UI_TITLE);
-          if (g_boxmons[sl].species) draw_mon16(x, y, g_boxmons[sl].species);
-        }
-        const PkMon* f = g_boxmons[bcur].species ? &g_boxmons[bcur] : NULL;
-        if (f) {
-          ui_text(8, 132, UI_TITLE, gen3_species_name(f->species));
-          siprintf(line, "Lv%d  %s", f->level, pk_nature_name(f->nature));
-          ui_text(8, 144, UI_DIM, line);
-        } else {
-          ui_text(8, 132, UI_DIM, "(empty)");
-        }
-        ui_text(2, FOOT_Y, UI_DIM, "A pick  L/R party  <>box  SEL");
+      for (int i = 0; i < 6; i++) {
+        int x = 8 + i * 38, y = 40;
+        if (i == cur) m3_frame(x - 2, y - 2, x + 34, y + 44, UI_TITLE);
+        if (!occ[i]) continue;
+        draw_mon32(x, y, g_party[i].species, false);
+        char lab[8]; siprintf(lab, "Lv%d", g_party[i].level);
+        ui_text(x, y + 34, UI_TEXT, lab);
       }
+      const PkMon* f = occ[cur] ? &g_party[cur] : NULL;
+      if (f) {
+        char l[40];
+        ui_text(8, 100, UI_TITLE, gen3_species_name(f->species));
+        siprintf(l, "Lv%d  %s", f->level, pk_nature_name(f->nature));
+        ui_text(8, 112, UI_DIM, l);
+      }
+      ui_text(2, FOOT_Y, UI_DIM, "A pick  L/R PC box  SEL stats  B");
       dirty = false;
     }
     vsync();
@@ -1408,39 +1447,16 @@ static bool trade_pick_mon(const char* path, const BrEntry* e, TradeLoc* out_loc
     if (!mv && !hit) continue;
     dirty = true;
 
-    if (view == TP_PARTY) {
-      if (hit & KEY_B) return false;
-      else if (hit & (KEY_L | KEY_R)) { read_box_into(g_save, slot, curbox); bcur = 0; view = TP_PC; }
-      else if (hit & KEY_A) { if (occ[cur]) { out_loc->kind = TLOC_PARTY; out_loc->pslot = (uint8_t)cur;
-                                              out_loc->box = 0; out_loc->bslot = 0; return true; }
-                              else { read_box_into(g_save, slot, curbox); bcur = 0; view = TP_PC; } }
-      else if (hit & KEY_SELECT) { if (occ[cur]) { render_mon_stats(&g_party[cur], owner, true); wait_keys(KEY_B | KEY_SELECT); } }
-      else if (mv & (KEY_LEFT | KEY_UP))    { for (int i = cur - 1; i >= 0; i--) if (occ[i]) { cur = i; break; } }
-      else if (mv & (KEY_RIGHT | KEY_DOWN)) { for (int i = cur + 1; i < 6; i++)  if (occ[i]) { cur = i; break; } }
-    } else {                                    /* PC box view */
-      if (hit & (KEY_B | KEY_L | KEY_R)) {
-        if (first < 0) { if (hit & KEY_B) return false; }   /* no party to return to */
-        else view = TP_PARTY;
-      }
-      else if (hit & KEY_A) {
-        if (g_boxmons[bcur].species) { out_loc->kind = TLOC_BOX; out_loc->box = (uint8_t)curbox;
-                                       out_loc->bslot = (uint8_t)bcur; out_loc->pslot = 0; return true; }
-      }
-      else if (hit & KEY_SELECT) { if (g_boxmons[bcur].species) { render_mon_stats(&g_boxmons[bcur], owner, true); wait_keys(KEY_B | KEY_SELECT); } }
-      else {
-        int col = bcur % 6, row = bcur / 6;
-        if (mv & KEY_LEFT) {
-          if (col > 0) bcur--;
-          else { curbox = (curbox + G3_TOTAL_BOXES - 1) % G3_TOTAL_BOXES;
-                 read_box_into(g_save, slot, curbox); bcur = row * 6 + 5; }
-        } else if (mv & KEY_RIGHT) {
-          if (col < 5) bcur++;
-          else { curbox = (curbox + 1) % G3_TOTAL_BOXES;
-                 read_box_into(g_save, slot, curbox); bcur = row * 6; }
-        } else if (mv & KEY_UP)   { bcur = (row > 0) ? bcur - 6 : bcur + 24; }
-        else if (mv & KEY_DOWN)   { bcur = (row < 4) ? bcur + 6 : bcur - 24; }
-      }
+    if (hit & KEY_B) return false;
+    else if (hit & (KEY_L | KEY_R)) { if (box_trade_modal(slot, owner, out_loc) == 1) return true; }
+    else if (hit & KEY_A) {
+      if (occ[cur]) { out_loc->kind = TLOC_PARTY; out_loc->pslot = (uint8_t)cur;
+                      out_loc->box = 0; out_loc->bslot = 0; return true; }
+      else if (box_trade_modal(slot, owner, out_loc) == 1) return true;
     }
+    else if (hit & KEY_SELECT) { if (occ[cur]) { render_mon_stats(&g_party[cur], owner, true); wait_keys(KEY_B | KEY_SELECT); } }
+    else if (mv & (KEY_LEFT | KEY_UP))    { for (int i = cur - 1; i >= 0; i--) if (occ[i]) { cur = i; break; } }
+    else if (mv & (KEY_RIGHT | KEY_DOWN)) { for (int i = cur + 1; i < 6; i++)  if (occ[i]) { cur = i; break; } }
   }
 }
 
