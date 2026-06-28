@@ -27,6 +27,18 @@ types, catch rates) are retained. To build the icons yourself, drop a Gen-3 spri
 locally and regenerate the gitignored blob (`source/mon_icons_data.h`) with
 `python3 tools/gen_icons.py`; that generated art must not be redistributed.
 
+The **PC box view** also bundles ripped art in the release `.gba` only — the 32×32
+animated mon **OBJ icon tiles**, the PC **box wallpapers**, and the **cursor hand**
+(all © Game Freak / The Pokémon Company). These are gitignored generated blobs
+(`source/mon_icons_oam.c`/`mon_icons_oam_data.s` + `data/mon_icons_oam_*.bin`,
+`source/wallpapers.c`, `source/hand_oam.c`), regenerated with `tools/gen_icons_oam.py`,
+`tools/gen_wallpaper.py`, `tools/gen_hand_oam.py`. The committed API headers
+(`mon_icons_oam.h`, `hand_oam.h`) + the weak fallback (`source/oam_art_stub.c`) let a
+clean art-free clone still build and run — the box just shows empty cells, a procedural
+grass backdrop, and a software cursor frame. The box-view UI (`source/box_oam.c`,
+`box_view.c`) is a clean-room reimplementation; only the pixel blobs are ripped, and
+they must not be redistributed.
+
 ## Vendored: gba-flashcartio  (`lib/`: flashcartio.*, sys.h, fatfs/, ezflashomega/, everdrivegbax5/)
 Vendored from afska/gba-flashcartio. Copyright (c) afska. See
 [LICENSE.gba-flashcartio](LICENSE.gba-flashcartio). It in turn bundles third-party

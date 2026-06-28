@@ -48,6 +48,8 @@
 #include "gen3_box.h"     /* G3_IN_BOX, G3_TOTAL_BOXES, pk_resolve */
 #include "data_tables.h"  /* pk_nature_name */
 #include "sfx.h"          /* PSG jingles (Phase 3) */
+#include "box_oam.h"      /* hardware-OBJ box icons + cursor + marks */
+#include "box_view.h"     /* PokeDNA-look box chrome (wallpaper/panel/banner) */
 
 /* All app files live in one folder (created at startup) so the SD root stays tidy.
  * Put PokeLinkSim.gba in /pokelinksim/ too and everything sits together. */
@@ -776,43 +778,8 @@ static void render_team_side(int s, int bx, const char* owner, int fcell) {
 }
 
 
-/* Box mode: the active save's party as a context row + its PC box grid below. */
-static void render_box_view(int s, const char* owner, int bcur, const char* warn) {
-  ui_clear();
-  char line[40];
-  { char ob[24]; ui_truncate(ob, owner, 22); ui_text(2, 0, UI_TITLE, ob); }
-  siprintf(line, "%d/6", g_nchosen[s]);
-  ui_text(206, 0, g_nchosen[s] ? UI_OK : UI_WARN, line);
-
-  for (int i = 0; i < g_npty[s]; i++) {          /* party row (green = in team) */
-    int x = 8 + i * 20, y = 12;
-    draw_mon16(x, y, g_pty[s][i].species);
-    if (chosen_find(s, TP_PARTY, 0, (uint8_t)i) >= 0) m3_rect(x + 11, y, x + 15, y + 4, UI_OK);
-  }
-
-  siprintf(line, "PC BOX %d", g_curbox[s] + 1);
-  ui_text(2, 32, UI_TITLE, line);
-  for (int sl = 0; sl < G3_IN_BOX; sl++) {       /* 6x5 box grid */
-    int col = sl % 6, row = sl / 6;
-    int x = 8 + col * 22, y = 44 + row * 18;
-    if (sl == bcur) m3_frame(x - 1, y - 1, x + 17, y + 17, UI_TITLE);
-    if (g_boxmons[sl].species) {
-      draw_mon16(x, y, g_boxmons[sl].species);
-      if (chosen_find(s, TP_PC, (uint8_t)g_curbox[s], (uint8_t)sl) >= 0)
-        m3_rect(x + 11, y, x + 15, y + 4, UI_OK);
-    }
-  }
-  const PkMon* f = g_boxmons[bcur].species ? &g_boxmons[bcur] : NULL;
-  if (f) {
-    ui_text(8, 138, UI_TITLE, gen3_species_name(f->species));
-    siprintf(line, "Lv%d  %s", f->level, pk_nature_name(f->nature));
-    ui_text(120, 138, UI_DIM, line);
-  } else {
-    ui_text(8, 138, UI_DIM, "(empty)");
-  }
-  ui_text(2, FOOT_Y, warn ? UI_WARN : UI_DIM,
-          warn ? warn : "A in/out L/R back <>box SEL");
-}
+/* (render_box_view removed -- the PC box picker is now box_pick_modal, the PokeDNA-look
+ *  OBJ-icon box view in box_oam.c + box_view.c.) */
 
 /* Load save `s`, verify it has its own Secret Base, decode its party, default-
  * select the live party. Leaves save `s` resident in g_save. */
@@ -887,6 +854,92 @@ static void ensure_loaded(int s) {
   g_loaded = s;
 }
 
+/* Read save s's 14 box-wallpaper ids (PC offset 0x83C2) into wp[14]; 0 (Forest) on
+ * failure. Only ~14 bytes, so no full 35 KB PC reassembly needed. */
+static void read_box_wallpapers(int s, uint8_t wp[14]) {
+  for (int i = 0; i < 14; i++) wp[i] = 0;
+  pc_read_range(g_save, g_mslot[s], 0x83C2u, 14u, wp);
+}
+
+/* ---- PokeDNA-look modal PC-box picker (mix multi-select) -----------------------
+ * The 6x5 grid of 32x32 mon icons + cursor hand + picked-marks are hardware OBJ
+ * sprites (box_oam); the wallpaper / left PKMN-DATA panel / box-name banner are
+ * software Mode-3 (box_view). Shares save s's chosen set (g_chosen), so picks made
+ * here persist into the party view. D-pad moves the cursor (wraps to the next/prev
+ * box at the row edges), A picks/unpicks, SELECT opens the mon's stats, B / L / R
+ * returns to the party view. */
+static void box_pick_modal(int s, const char* owner) {
+  ensure_loaded(s);
+  uint8_t wpid[14]; read_box_wallpapers(s, wpid);
+  int box = g_curbox[s], cur = 0, bob = 0, frame = 0, tick = 0;
+  read_box_into(g_save, g_mslot[s], box);
+  boxoam_enter();
+  boxoam_load_box(g_boxmons);
+  const char* warn = NULL;
+  bool rdr_chrome = true, rdr_panel = true, rdr_marks = true;
+  while (1) {
+    if (rdr_chrome) {
+      ui_clear();
+      char bn[16]; siprintf(bn, "BOX %d", box + 1);
+      boxview_wallpaper(wpid[box]);
+      boxview_banner(bn);
+      ui_text(BV_WP_X + 2, 152, UI_DIM, "A in/out SEL stat <>box B");
+      rdr_chrome = false; rdr_panel = true;
+    }
+    if (rdr_panel) {
+      const PkMon* m = g_boxmons[cur].species ? &g_boxmons[cur] : NULL;
+      bool ch = chosen_find(s, TP_PC, (uint8_t)box, (uint8_t)cur) >= 0;
+      boxview_panel(m, owner, g_nchosen[s], ch);
+      if (warn) ui_text(4, 150, UI_DANGER, warn);          /* overwrite the panel bottom line */
+      rdr_panel = false;
+    }
+    if (rdr_marks) {
+      bool pk[30];
+      for (int i = 0; i < 30; i++) pk[i] = chosen_find(s, TP_PC, (uint8_t)box, (uint8_t)i) >= 0;
+      boxoam_marks(pk);
+      rdr_marks = false;
+    }
+    boxoam_cursor(cur, false);
+    vsync(); sfx_tick();
+    if (++tick >= 32) { tick = 0; frame ^= 1; bob ^= 1; boxoam_set_frame(frame); boxoam_set_bob(bob); }
+    boxoam_commit();
+    u16 mv  = key_repeat(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
+    u16 hit = key_hit(KEY_A | KEY_B | KEY_SELECT | KEY_L | KEY_R);
+    if (!mv && !hit) continue;
+    if (warn) { warn = NULL; rdr_panel = true; }            /* clear a stale warning */
+
+    if (hit & (KEY_B | KEY_L | KEY_R)) break;               /* back to the party view */
+    else if (hit & KEY_SELECT) {
+      if (g_boxmons[cur].species) {
+        boxoam_suspend();
+        int c = cur; team_stats_screen(s, g_boxmons, G3_IN_BOX, TP_PC, (uint8_t)box, owner, &c); cur = c;
+        boxoam_resume();
+        rdr_chrome = rdr_marks = true;                      /* stats screen overwrote the bitmap */
+      }
+    } else if (hit & KEY_A) {
+      if (g_boxmons[cur].species) {
+        if (!chosen_toggle(s, TP_PC, (uint8_t)box, (uint8_t)cur, &g_boxmons[cur])) warn = "FULL 6!";
+        rdr_marks = rdr_panel = true;
+      }
+    } else {
+      int col = cur % 6, row = cur / 6;
+      if (mv & KEY_LEFT) {
+        if (col > 0) cur--;
+        else { box = (box + G3_TOTAL_BOXES - 1) % G3_TOTAL_BOXES; g_curbox[s] = box;
+               read_box_into(g_save, g_mslot[s], box); boxoam_load_box(g_boxmons); cur = row * 6 + 5; rdr_chrome = rdr_marks = true; }
+      } else if (mv & KEY_RIGHT) {
+        if (col < 5) cur++;
+        else { box = (box + 1) % G3_TOTAL_BOXES; g_curbox[s] = box;
+               read_box_into(g_save, g_mslot[s], box); boxoam_load_box(g_boxmons); cur = row * 6; rdr_chrome = rdr_marks = true; }
+      } else if (mv & KEY_UP)   { cur = (row > 0) ? cur - 6 : cur + 24; }
+      else if (mv & KEY_DOWN)   { cur = (row < 4) ? cur + 6 : cur - 24; }
+      rdr_panel = true;
+    }
+  }
+  boxoam_exit();
+  g_curbox[s] = box;
+}
+
 /* Pick BOTH saves' teams on one screen. False = user cancelled the whole mix. */
 /* (pick_two_teams removed -- superseded by the sequential pick_one_team/pick_n_teams
  *  below, which also covers the 2-save case.) */
@@ -900,22 +953,18 @@ static bool pick_one_team(const BrEntry* e, const char* path, Gen3Version ver,
   g_loaded = -1;
   if (!setup_save(0, e, path, ver)) return false;
   char owner[20]; siprintf(owner, "%s %s", e->trainer, game_tag(e));
-  int view = TP_PARTY, gcol = 0, grow = 0, bcur = 0;
+  int gcol = 0, grow = 0;
   const char* warn = NULL;
   bool dirty = true;
   while (1) {
     int cell = grow * 3 + (gcol % 3);
     if (dirty) {
-      if (view == TP_PARTY) {
-        ui_clear();
-        char hdr[36]; siprintf(hdr, "REGISTER  save %d/%d", which, total);
-        ui_text(2, 0, UI_TITLE, hdr);
-        ui_text(150, 0, UI_DIM, "up to 6");
-        render_team_side(0, 60, owner, cell);
-        ui_text(2, FOOT_Y, warn ? UI_WARN : UI_DIM, warn ? warn : "A pick L/R PC SEL stat START");
-      } else {
-        render_box_view(0, owner, bcur, warn);
-      }
+      ui_clear();
+      char hdr[36]; siprintf(hdr, "REGISTER  save %d/%d", which, total);
+      ui_text(2, 0, UI_TITLE, hdr);
+      ui_text(150, 0, UI_DIM, "up to 6");
+      render_team_side(0, 60, owner, cell);
+      ui_text(2, FOOT_Y, warn ? UI_WARN : UI_DIM, warn ? warn : "A pick L/R PC SEL stat START");
       dirty = false;
     }
     vsync();
@@ -930,36 +979,17 @@ static bool pick_one_team(const BrEntry* e, const char* path, Gen3Version ver,
       remember_team_choice(0, e);    /* tp_set_team; caller tp_saves after commit */
       return true;
     }
-    if (view == TP_PARTY) {
-      if (hit & KEY_B) return false;                 /* cancel the whole mix */
-      else if (hit & (KEY_L | KEY_R)) { ensure_loaded(0); read_box_into(g_save, g_mslot[0], g_curbox[0]); bcur = 0; view = TP_PC; }
-      else if (hit & KEY_SELECT) {
-        if (g_npty[0]) { int cur = cell; team_stats_screen(0, g_pty[0], 6, TP_PARTY, 0, owner, &cur); gcol = cur % 3; grow = cur / 3; }
-      }
-      else if (hit & KEY_A) {
-        if (cell < g_npty[0] && !chosen_toggle(0, TP_PARTY, 0, (uint8_t)cell, &g_pty[0][cell])) warn = "Team is full (6)!";
-      }
-      else if (mv & KEY_LEFT)  { if (gcol > 0) gcol--; }
-      else if (mv & KEY_RIGHT) { if (gcol < 2) gcol++; }
-      else if (mv & (KEY_UP | KEY_DOWN)) grow ^= 1;
-    } else {                                          /* box mode for save 0 */
-      if (hit & (KEY_B | KEY_L | KEY_R)) { view = TP_PARTY; }
-      else if (hit & KEY_SELECT) { int cur = bcur; team_stats_screen(0, g_boxmons, G3_IN_BOX, TP_PC, (uint8_t)g_curbox[0], owner, &cur); bcur = cur; }
-      else if (hit & KEY_A) {
-        if (g_boxmons[bcur].species && !chosen_toggle(0, TP_PC, (uint8_t)g_curbox[0], (uint8_t)bcur, &g_boxmons[bcur])) warn = "Team is full (6)!";
-      }
-      else {
-        int col = bcur % 6, row = bcur / 6;
-        if (mv & KEY_LEFT) {
-          if (col > 0) bcur--;
-          else { g_curbox[0] = (g_curbox[0] + G3_TOTAL_BOXES - 1) % G3_TOTAL_BOXES; read_box_into(g_save, g_mslot[0], g_curbox[0]); bcur = row * 6 + 5; }
-        } else if (mv & KEY_RIGHT) {
-          if (col < 5) bcur++;
-          else { g_curbox[0] = (g_curbox[0] + 1) % G3_TOTAL_BOXES; read_box_into(g_save, g_mslot[0], g_curbox[0]); bcur = row * 6; }
-        } else if (mv & KEY_UP)   { bcur = (row > 0) ? bcur - 6 : bcur + 24; }
-        else if (mv & KEY_DOWN)   { bcur = (row < 4) ? bcur + 6 : bcur - 24; }
-      }
+    if (hit & KEY_B) return false;                 /* cancel the whole mix */
+    else if (hit & (KEY_L | KEY_R)) box_pick_modal(0, owner);   /* PokeDNA-look PC box picker */
+    else if (hit & KEY_SELECT) {
+      if (g_npty[0]) { int cur = cell; team_stats_screen(0, g_pty[0], 6, TP_PARTY, 0, owner, &cur); gcol = cur % 3; grow = cur / 3; }
     }
+    else if (hit & KEY_A) {
+      if (cell < g_npty[0] && !chosen_toggle(0, TP_PARTY, 0, (uint8_t)cell, &g_pty[0][cell])) warn = "Team is full (6)!";
+    }
+    else if (mv & KEY_LEFT)  { if (gcol > 0) gcol--; }
+    else if (mv & KEY_RIGHT) { if (gcol < 2) gcol++; }
+    else if (mv & (KEY_UP | KEY_DOWN)) grow ^= 1;
   }
 }
 

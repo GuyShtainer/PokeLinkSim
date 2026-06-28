@@ -47,3 +47,14 @@ reference/pokeemerald_data/
 # Generated icon art (ripped sprite pack) — local personal build only, NEVER commit
 /source/mon_icons_data.h
 /Gen 3 Sprite Pack V1/
+
+# Box-view OBJ art (ripped) — generated locally (tools/gen_icons_oam.py / gen_hand_oam.py /
+# gen_wallpaper.py), embedded only in the Release ROM. The API headers (mon_icons_oam.h,
+# hand_oam.h) + the weak fallback (oam_art_stub.c) + box_oam.c ARE committed, so a clean
+# art-free clone still builds (empty box) — the same policy as mon_icons_data.h / PokeDNA.
+/source/mon_icons_oam.c
+/source/mon_icons_oam_data.s
+/source/hand_oam.c
+/source/wallpapers.c
+/data/mon_icons_oam_tiles.bin
+/data/mon_icons_oam_pal.bin
