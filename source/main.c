@@ -170,6 +170,17 @@ static int has_sav_ext(const char* n) {
          (n[L - 1] == 'v' || n[L - 1] == 'V');
 }
 
+/* Backup files made by sf_backup are "<save>.bak", and ".bak1".."bak9" when an
+ * earlier one exists. Match ".bak" optionally followed by digits, case-insensitive,
+ * so the browser can (optionally) show + use them. The transient ".tmp"/".old" swap
+ * files never match, so they stay hidden. */
+static int has_bak_ext(const char* n) {
+  unsigned i = (unsigned)strlen(n);
+  while (i > 0 && n[i - 1] >= '0' && n[i - 1] <= '9') i--;   /* strip trailing digits */
+  if (i < 4) return 0;
+  return n[i - 4] == '.' && (n[i - 3] | 32) == 'b' && (n[i - 2] | 32) == 'a' && (n[i - 1] | 32) == 'k';
+}
+
 static bool at_root(void) { return g_cwd[0] == '/' && g_cwd[1] == 0; }
 
 static bool path_join(const char* dir, const char* name, char* out) {
@@ -297,7 +308,8 @@ static int browse_scan(void) {
 
   while (g_nentries < BR_MAX && f_readdir(&dir, &fno) == FR_OK && fno.fname[0]) {
     bool is_dir = (fno.fattrib & AM_DIR) != 0;
-    if (!is_dir && !has_sav_ext(fno.fname)) continue;
+    if (!is_dir && !has_sav_ext(fno.fname) &&
+        !(config_get_show_bak() && has_bak_ext(fno.fname))) continue;
 
     BrEntry e;
     memset(&e, 0, sizeof(e));
@@ -404,6 +416,21 @@ static bool quick_enable_confirm(void) {
   ui_text(6, 64, UI_WARN,   "then reboots to flashcart.");
   ui_text(6, 90, UI_OK,     "A = enable");
   ui_text(6,102, UI_WARN,   "B = keep it off");
+  return (wait_keys(KEY_A | KEY_B) & KEY_A) != 0;
+}
+
+/* Confirm before turning OFF backups. Writes are still verified + rename-aside (a
+ * save is never deleted), but there's no .bak to roll back a successful-but-unwanted
+ * write -- so warn first. */
+static bool backup_off_confirm(void) {
+  ui_clear();
+  ui_text(6,  8, UI_DANGER, "TURN OFF BACKUPS?");
+  ui_text(6, 28, UI_TEXT,   "Mix/trade will NOT keep a");
+  ui_text(6, 40, UI_TEXT,   ".bak copy. Writes are still");
+  ui_text(6, 52, UI_TEXT,   "verified (no save is lost),");
+  ui_text(6, 64, UI_WARN,   "but a bad mix has no undo.");
+  ui_text(6, 90, UI_WARN,   "A = turn off backups");
+  ui_text(6,102, UI_OK,     "B = keep backups on");
   return (wait_keys(KEY_A | KEY_B) & KEY_A) != 0;
 }
 
@@ -536,15 +563,6 @@ static int browse_multi(char paths[][PATH_MAX], Gen3Version vers[], BrEntry ents
 
 /* ===================== party select + stats ============================= */
 
-static bool read_display_party(const char* path, Gen3DisplayParty* dp) {
-  u32 sz = load_path(path);
-  Gen3SaveInfo info;
-  if (!sz || !gen3_parse(g_save, sz, &info) || !info.sb1_ok) return false;
-  if (gen3_read_saveblock1(g_save, info.slot, g_sb1) != G3_SAVEBLOCK1_BYTES) return false;
-  gen3_read_live_party_display(g_sb1, dp);
-  return true;
-}
-
 /* ---- unified party + PC-box team picker (Phase 1) ----------------------------
  * Per save, the user chooses UP TO 6 mons from the live party AND/OR any of the
  * 14 PC boxes, combined, to register into the secret base. PkMon-based so party
@@ -635,6 +653,26 @@ static bool chosen_toggle(int s, uint8_t src, uint8_t box, uint8_t slot, const P
   ChosenMon* c = &g_chosen[s][g_nchosen[s]++];
   c->in_use = 1; c->src = src; c->box = box; c->slot = slot; c->mon = *m;
   return true;
+}
+
+/* Restore remembered PC-box picks by PID: scan every box of the resident save for
+ * mons whose personality matches the saved team and add them to save `s`'s chosen
+ * set. PID is unique + immutable, so a remembered mon is found wherever it now
+ * lives; if it's been released/traded away it simply isn't pre-selected, and the
+ * user is free to pick another. Leaves g_boxmons holding the last box scanned
+ * (callers that show a box re-read the box they display). */
+static void seed_pc_picks(int s, const TpTeam* t) {
+  if (!t) return;
+  for (int b = 0; b < G3_TOTAL_BOXES && g_nchosen[s] < 6; b++) {
+    read_box_into(g_save, g_mslot[s], b);
+    for (int sl = 0; sl < G3_IN_BOX && g_nchosen[s] < 6; sl++) {
+      PkMon* m = &g_boxmons[sl];
+      if (m->species &&
+          tp_team_has(t, m->personality, m->species, m->nickname, true /*pid_only*/) &&
+          chosen_find(s, TP_PC, (uint8_t)b, (uint8_t)sl) < 0)
+        chosen_toggle(s, TP_PC, (uint8_t)b, (uint8_t)sl, m);
+    }
+  }
 }
 
 static void build_choice(int s, SbPartyChoice* out) {
@@ -807,46 +845,39 @@ static bool setup_save(int s, const BrEntry* e, const char* path, Gen3Version ve
   for (int i = 0; i < 6; i++) g_chosen[s][i].in_use = 0;
   g_nchosen[s] = 0;
 
-  /* Remember the last mix: pre-fill the selection from this player's saved team
-   * preset (matched by species + nickname, exactly as QUICK MODE's omit_from_prefs
-   * does), so the Pokemon you registered last time start selected and the rest grey
-   * out. With no saved preset tp_apply keeps chk[]=true -> the whole party is
-   * selected (first-time behaviour). You can still toggle freely before mixing. */
-  {
-    Gen3DisplayParty dp;
-    memset(&dp, 0, sizeof(dp));
-    int n = g_npty[s] < 6 ? g_npty[s] : 6;
-    dp.count = n;
-    for (int i = 0; i < n; i++) {
-      dp.mon[i].species = g_pty[s][i].species;
-      copy_trunc(dp.mon[i].nickname, g_pty[s][i].nickname, (int)sizeof(dp.mon[i].nickname));
-      dp.mon[i].original_slot = (uint8_t)i;
-    }
-    bool chk[6];
-    for (int i = 0; i < 6; i++) chk[i] = true;
-    tp_apply(tp_find(e->game, e->trainer, e->tid_public), &dp, chk);
-    for (int i = 0; i < n && g_nchosen[s] < 6; i++)
-      if (chk[i]) chosen_toggle(s, TP_PARTY, 0, (uint8_t)i, &g_pty[s][i]);
+  /* Pre-fill the selection from this player's saved team. With NO saved team the
+   * whole party starts selected (first-time behaviour). With a saved team, a mon
+   * is pre-selected iff it's in that team -- matched by PID (personality), which is
+   * unique and immutable, so the choice is restored even if the mon was moved
+   * between the party and the PC. Party slots are seeded here; remembered PC-box
+   * picks are found by scanning every box (seed_pc_picks). A remembered mon that's
+   * no longer anywhere (released/traded) just isn't pre-selected. */
+  const TpTeam* saved = tp_find(e->game, e->trainer, e->tid_public);
+  for (int i = 0; i < g_npty[s] && g_nchosen[s] < 6; i++) {
+    bool pick = saved ? tp_team_has(saved, g_pty[s][i].personality, g_pty[s][i].species,
+                                    g_pty[s][i].nickname, false /*allow legacy species+nick*/)
+                      : true;
+    if (pick) chosen_toggle(s, TP_PARTY, 0, (uint8_t)i, &g_pty[s][i]);
   }
+  seed_pc_picks(s, saved);
   return true;
 }
 
-/* Remember each save's PARTY keep/omit selection (matched by species+nick) so it
- * pre-fills next time and QUICK MODE reflects real choices. PC-box picks are not
- * part of the party-preset model, so only the live party's slots are recorded. */
-static void remember_party_choice(int s, const BrEntry* e) {
-  Gen3DisplayParty dp;
-  memset(&dp, 0, sizeof(dp));
-  int n = g_npty[s] < 6 ? g_npty[s] : 6;
-  dp.count = n;
-  bool chk[6];
-  for (int i = 0; i < n; i++) {
-    dp.mon[i].species = g_pty[s][i].species;
-    copy_trunc(dp.mon[i].nickname, g_pty[s][i].nickname, (int)sizeof(dp.mon[i].nickname));
-    dp.mon[i].original_slot = (uint8_t)i;
-    chk[i] = chosen_find(s, TP_PARTY, 0, (uint8_t)i) >= 0;
+/* Remember save `s`'s CHOSEN team (party AND PC-box picks) so it pre-fills next
+ * time and QUICK MODE reflects the real choices. Each mon is stored with its PID
+ * (personality) so it's matched back even after being moved between party/boxes. */
+static void remember_team_choice(int s, const BrEntry* e) {
+  TpMon mons[6];
+  int n = 0;
+  for (int i = 0; i < g_nchosen[s] && n < 6; i++) {
+    const PkMon* m = &g_chosen[s][i].mon;
+    mons[n].species = m->species;
+    copy_trunc(mons[n].nick, m->nickname, TP_NICK_LEN);
+    mons[n].chosen = 1;
+    mons[n].pid = m->personality;
+    n++;
   }
-  tp_update(e->game, e->trainer, e->tid_public, e->tid_secret, &dp, chk);
+  tp_set_team(e->game, e->trainer, e->tid_public, e->tid_secret, mons, n);
 }
 
 /* Ensure save `s`'s file is the one resident in g_save (needed for PC box reads). */
@@ -896,7 +927,7 @@ static bool pick_one_team(const BrEntry* e, const char* path, Gen3Version ver,
     if (hit & KEY_START) {
       if (g_nchosen[0] == 0) { warn = "Pick >=1 mon!"; continue; }
       build_choice(0, out);
-      remember_party_choice(0, e);   /* tp_update; caller tp_saves after commit */
+      remember_team_choice(0, e);    /* tp_set_team; caller tp_saves after commit */
       return true;
     }
     if (view == TP_PARTY) {
@@ -1014,26 +1045,14 @@ static void trade_success_anim(uint16_t spA_recv, uint16_t spB_recv) {
   sfx_silence();
 }
 
-/* ---- quick mode: saved presets, one red confirm, no backup, reboot to menu ---- */
-
-/* Omit mask for one save derived from its saved team preset (no preset => keep all;
- * never omit the whole team — that would leave an empty base party). */
-static u8 omit_from_prefs(const BrEntry* e, const char* path) {
-  Gen3DisplayParty dp;
-  memset(&dp, 0, sizeof(dp));
-  if (!read_display_party(path, &dp)) return 0;     /* unreadable -> keep all */
-  bool chk[6];
-  for (int i = 0; i < 6; i++) chk[i] = true;
-  tp_apply(tp_find(e->game, e->trainer, e->tid_public), &dp, chk);
-  int keep = 0; u8 omit = 0;
-  for (int i = 0; i < dp.count; i++) {
-    if (chk[i]) keep++; else omit |= (u8)(1u << dp.mon[i].original_slot);
-  }
-  if (dp.count > 0 && keep == 0) return 0;          /* never omit everyone */
-  return omit;
-}
+/* ---- quick mode: saved teams, one confirm, then reboot to menu ----------------
+ * Quick mode skips the interactive picker and the reboots straight to the flashcart;
+ * it uses each save's REMEMBERED team exactly as the picker would pre-fill it (party
+ * AND PC-box picks, restored by PID via setup_save), so it mixes the same mons you
+ * last chose -- not just the live party. Backups follow the "Make backups" setting. */
 
 static bool quick_confirm_multi(const BrEntry ents[], int n) {
+  bool bak = config_get_make_backups();
   ui_clear();
   ui_text(6, 4, UI_TITLE, "QUICK MIX");
   char line[48];
@@ -1041,9 +1060,10 @@ static bool quick_confirm_multi(const BrEntry ents[], int n) {
     siprintf(line, "%d: %s %s", i + 1, ents[i].trainer, game_tag(&ents[i]));
     ui_text(6, 22 + i * 10, UI_TEXT, line);
   }
-  ui_text(6, 72,  UI_DIM,    "Uses saved team presets.");
+  ui_text(6, 72,  UI_DIM,    "Uses each save's saved team.");
   ui_text(6, 92,  UI_WARN,   "Skips picking, mixes all,");
-  ui_text(6, 104, UI_WARN,   "backs up each (.bak), then");
+  ui_text(6, 104, bak ? UI_WARN : UI_DANGER, bak ? "backs up each (.bak), then"
+                                                 : "NO BACKUP (setting off), then");
   ui_text(6, 116, UI_WARN,   "reboots to the flashcart.");
   ui_text(6, 138, UI_OK,   "A = mix now    B = cancel");
   u16 c = wait_keys(KEY_A | KEY_B);
@@ -1052,16 +1072,30 @@ static bool quick_confirm_multi(const BrEntry ents[], int n) {
 
 static void quick_mix_flow_multi(const char* paths[], Gen3Version vers[], const BrEntry ents[], int n) {
   if (!quick_confirm_multi(ents, n)) return;
+  bool bak = config_get_make_backups();
+
+  /* Resolve each save's remembered team into an explicit base-party choice, exactly
+   * as the interactive picker would pre-fill (setup_save restores party + PC picks
+   * by PID). build_choice snapshots it, so g_save can be reused as the work buffer. */
+  static SbPartyChoice qchoices[MIX_MAX_SAVES];
+  const SbPartyChoice* ovrs[MIX_MAX_SAVES];
   static uint8_t omits[MIX_MAX_SAVES];
-  for (int i = 0; i < n; i++) omits[i] = omit_from_prefs(&ents[i], paths[i]);
-  show_msg("Quick mixing...", "(backing up first)");
-  log_line("=== QUICK MIX (%d saves) ===", n);
-  for (int i = 0; i < n; i++) log_line("QUICK SAVE%d omit mask 0x%02x", i + 1, (unsigned)omits[i]);
+  show_msg("Quick mixing...", "preparing saved teams...");
+  log_line("=== QUICK MIX (%d saves, backup=%d) ===", n, (int)bak);
+  for (int i = 0; i < n; i++) {
+    if (!setup_save(0, &ents[i], paths[i], vers[i])) {   /* shows its own error screen */
+      result_screen("QUICK MIX ABORTED", UI_WARN, "A save could not be prepared.", "Nothing written.");
+      return;
+    }
+    build_choice(0, &qchoices[i]);
+    ovrs[i]  = &qchoices[i];
+    omits[i] = 0;
+    log_line("QUICK SAVE%d: %d mon(s) from saved team", i + 1, (int)qchoices[i].count);
+  }
+
+  show_msg("Quick mixing...", bak ? "(backing up first)" : "(no backup)");
   static MixStats qstats[MIX_MAX_SAVES];
-  /* make_backup=TRUE: quick mode now ALWAYS makes an immutable .bak first (it used
-   * to skip it, which could lose a save if a write failed). Quick = skip the picker
-   * + reboot; it never skips the backup anymore. */
-  SfStatus cst = sf_mix_multi(paths, vers, omits, NULL, n, true /*commit*/, true /*make_backup*/, g_save, qstats);
+  SfStatus cst = sf_mix_multi(paths, vers, omits, ovrs, n, true /*commit*/, bak, g_save, qstats);
   log_line("quick mix: %s", cst == SF_OK ? "OK" : sf_status_str(cst));
   if (cst == SF_OK)
     for (int i = 0; i < n; i++)
@@ -1069,18 +1103,18 @@ static void quick_mix_flow_multi(const char* paths[], Gen3Version vers[], const 
                qstats[i].imported, qstats[i].duplicates, qstats[i].host_used, qstats[i].overflow ? " (OVERFLOW)" : "");
   log_flush_to_sd(LOG_PATH);
   if (cst != SF_OK) {
-    result_screen("QUICK MIX FAILED", UI_DANGER, sf_status_str(cst), "Backups kept (.bak).");
+    result_screen("QUICK MIX FAILED", UI_DANGER, sf_status_str(cst), bak ? "Backups kept (.bak)." : "No backup made.");
     return;
   }
   ui_clear();
-  ui_text(6, 60, UI_OK,   "MIX COMPLETE (backed up)");
+  ui_text(6, 60, UI_OK,   bak ? "MIX COMPLETE (backed up)" : "MIX COMPLETE (no backup)");
   ui_text(6, 78, UI_TEXT, "Rebooting to flashcart...");
   sfx_play(SFX_SUCCESS);
   for (int i = 0; i < 120; i++) { vsync(); sfx_tick(); }   /* ~2s so the message is seen */
   sfx_silence();
   flashcartio_reboot();                     /* no return on Omega/EverDrive */
   /* Only reached if reboot is unsupported (no/unknown cart). */
-  result_screen("MIX COMPLETE", UI_OK, "All saves updated & backed up.",
+  result_screen("MIX COMPLETE", UI_OK, bak ? "All saves updated & backed up." : "All saves updated (no .bak).",
                 "Reboot-to-menu not supported here.");
 }
 
@@ -1152,24 +1186,26 @@ static void run_mix_flow(void) {
              stats[i].imported, stats[i].duplicates, stats[i].host_used, stats[i].overflow ? " F" : "");
     ui_text(6, 20 + i * 11, UI_TEXT, line);
   }
-  ui_text(6, 20 + n * 11 + 6,  UI_OK,   "A = COMMIT (writes all, .bak)");
+  bool bak = config_get_make_backups();
+  ui_text(6, 20 + n * 11 + 6,  UI_OK,   bak ? "A = COMMIT (writes all, .bak)"
+                                            : "A = COMMIT (writes, NO .bak)");
   ui_text(6, 20 + n * 11 + 18, UI_WARN, "B = cancel");
   u16 c = wait_keys(KEY_A | KEY_B);
   if (c & KEY_B) return;
 
   show_msg("Writing saves...", NULL);
-  log_line("=== MIX commit (%d saves) ===", n);
-  SfStatus cst = sf_mix_multi(cpaths, vers, omits, ovrs, n, true, true, g_save, NULL);
+  log_line("=== MIX commit (%d saves, backup=%d) ===", n, (int)bak);
+  SfStatus cst = sf_mix_multi(cpaths, vers, omits, ovrs, n, true, bak, g_save, NULL);
   log_line("mix commit: %s", cst == SF_OK ? "OK" : sf_status_str(cst));
   log_flush_to_sd(LOG_PATH);
 
   if (cst == SF_OK) {
-    tp_save(PREFS_PATH);   /* each save's choice was tp_update'd in pick_one_team */
+    tp_save(PREFS_PATH);   /* each save's choice was tp_set_team'd in pick_one_team */
     play_jingle(SFX_SUCCESS, 45);
-    result_screen("MIX COMPLETE", UI_OK, "All saves updated & backed up.",
+    result_screen("MIX COMPLETE", UI_OK, bak ? "All saves updated & backed up." : "All saves updated (no .bak).",
                   "Load in-game; bases battleable.");
   } else {
-    result_screen("COMMIT FAILED", UI_WARN, sf_status_str(cst), "Backups kept.");
+    result_screen("COMMIT FAILED", UI_WARN, sf_status_str(cst), bak ? "Backups kept." : "No backup made.");
   }
 }
 
@@ -1428,10 +1464,11 @@ static void run_trade_flow(void) {
     log_flush_to_sd(LOG_PATH);
   }
 
+  bool bak = config_get_make_backups();
   show_msg("Checking trade...", "(nothing written)");
   log_line("=== TRADE dry-run: %s <-> %s ===", pathA, pathB);
   TradeResult tr;
-  SfStatus st = sf_trade(pathA, &locA, pathB, &locB, false, g_save, &tr);
+  SfStatus st = sf_trade(pathA, &locA, pathB, &locB, false, bak, g_save, &tr);
   log_flush_to_sd(LOG_PATH);
   if (st != SF_OK) { result_screen("TRADE CHECK FAILED", UI_WARN, sf_status_str(st), "Nothing written."); return; }
 
@@ -1439,16 +1476,16 @@ static void run_trade_flow(void) {
 
   trade_animation(tr.givenA, tr.givenB);       /* before the write (ROM mapped) */
   show_msg("Trading (writing both)...", NULL);
-  log_line("=== TRADE commit ===");
-  st = sf_trade(pathA, &locA, pathB, &locB, true, g_save, &tr);   /* silent write */
+  log_line("=== TRADE commit (backup=%d) ===", (int)bak);
+  st = sf_trade(pathA, &locA, pathB, &locB, true, bak, g_save, &tr);   /* silent write */
   log_line("trade commit: %s", st == SF_OK ? "OK" : sf_status_str(st));
   log_flush_to_sd(LOG_PATH);
   if (st == SF_OK) {
     trade_success_anim(tr.a_recv_final, tr.b_recv_final);   /* after the write */
-    result_screen("TRADE COMPLETE", UI_OK, "Both saves updated & backed up.",
+    result_screen("TRADE COMPLETE", UI_OK, bak ? "Both saves updated & backed up." : "Both saves updated (no .bak).",
                   "Genuine: friendship/dex/evo.");
   } else {
-    result_screen("TRADE FAILED", UI_WARN, sf_status_str(st), "Backups kept.");
+    result_screen("TRADE FAILED", UI_WARN, sf_status_str(st), bak ? "Backups kept." : "No backup made.");
   }
 }
 
@@ -1461,16 +1498,22 @@ static void app_settings(void) {
   while (1) {
     if (dirty) {
       ui_clear();
-      ui_text(36, 16, UI_TITLE, "SETTINGS");
+      ui_text(36, 12, UI_TITLE, "SETTINGS");
       char l[40];
-      siprintf(l, "Animations : %s", config_get_anim_enabled() ? "ON" : "OFF");
-      ui_text_sel(20, 50, 200, sel == 0, UI_TEXT, l);
-      siprintf(l, "Sound      : %s", config_get_sfx_enabled() ? "ON" : "OFF");
-      ui_text_sel(20, 64, 200, sel == 1, UI_TEXT, l);
-      siprintf(l, "Quick mix  : %s NObak", config_get_quick_mode() ? "ON" : "OFF");
-      ui_text_sel(20, 78, 200, sel == 2, UI_TEXT, l);
-      ui_text(20, 110, UI_DIM, "A toggle   B save+back");
-      ui_text(20, 122, UI_DIM, "(hold R speeds animations)");
+      siprintf(l, "Animations  : %s", config_get_anim_enabled() ? "ON" : "OFF");
+      ui_text_sel(20, 40, 200, sel == 0, UI_TEXT, l);
+      siprintf(l, "Sound       : %s", config_get_sfx_enabled() ? "ON" : "OFF");
+      ui_text_sel(20, 54, 200, sel == 1, UI_TEXT, l);
+      siprintf(l, "Quick mix   : %s", config_get_quick_mode() ? "ON" : "OFF");
+      ui_text_sel(20, 68, 200, sel == 2, UI_TEXT, l);
+      siprintf(l, "Make backups: %s", config_get_make_backups() ? "ON" : "OFF");
+      ui_text_sel(20, 82, 200, sel == 3, config_get_make_backups() ? UI_TEXT : UI_WARN, l);
+      siprintf(l, "Show .bak   : %s", config_get_show_bak() ? "ON" : "OFF");
+      ui_text_sel(20, 96, 200, sel == 4, UI_TEXT, l);
+      ui_text(20, 120, UI_DIM, "A toggle   B save+back");
+      ui_text(20, 132, UI_DIM, sel == 3 && config_get_make_backups()
+                                 ? "(OFF = no .bak undo; faster)"
+                                 : "(hold R speeds animations)");
       dirty = false;
     }
     vsync(); sfx_tick();
@@ -1484,11 +1527,14 @@ static void app_settings(void) {
       else if (sel == 1) { config_set_sfx_enabled(!config_get_sfx_enabled());
                            if (config_get_sfx_enabled()) sfx_play(SFX_BLIP);
                            else sfx_silence(); }            /* kill any sounding note now */
-      else { if (config_get_quick_mode()) config_set_quick_mode(false);   /* off freely */
-             else if (quick_enable_confirm()) config_set_quick_mode(true); /* on: confirm */ }
+      else if (sel == 2) { if (config_get_quick_mode()) config_set_quick_mode(false);   /* off freely */
+                           else if (quick_enable_confirm()) config_set_quick_mode(true); /* on: confirm */ }
+      else if (sel == 3) { if (config_get_make_backups()) { if (backup_off_confirm()) config_set_make_backups(false); }
+                           else config_set_make_backups(true); }   /* on freely */
+      else if (sel == 4) config_set_show_bak(!config_get_show_bak());
     }
-    else if (mv & KEY_UP)   { sel = (sel + 2) % 3; }
-    else if (mv & KEY_DOWN) { sel = (sel + 1) % 3; }
+    else if (mv & KEY_UP)   { sel = (sel + 4) % 5; }
+    else if (mv & KEY_DOWN) { sel = (sel + 1) % 5; }
   }
 }
 

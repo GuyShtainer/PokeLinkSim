@@ -544,7 +544,7 @@ SfStatus sf_mix_bidir(const char* pathA, Gen3Version verA, uint8_t omitA,
  * (party source) or must be computed for a party destination. Reuses the savefile
  * work buffer + s_sb1 scratch. */
 static SfStatus trade_one_side_loc(const char* path, const TradeLoc* loc, const uint8_t* foreign,
-                                   bool has_tail, bool do_commit, uint8_t* work,
+                                   bool has_tail, bool do_commit, bool make_backup, uint8_t* work,
                                    uint16_t* recv_final, bool* recv_evo) {
   uint32_t size = 0;
   SfStatus st = sf_read_full(path, work, G3_SAVE_FILE_SIZE, &size);
@@ -563,11 +563,13 @@ static SfStatus trade_one_side_loc(const char* path, const TradeLoc* loc, const 
   if (!trade_sections_safe_loc(work, slot, loc)) return SF_ERR_VERIFY;
   if (do_commit) {
     char bak[SF_PATH_MAX];
-    st = sf_backup(path, bak, sizeof(bak));
-    if (st != SF_OK) { log_line("trade: backup failed for %s", path); return st; }
+    if (make_backup) {
+      st = sf_backup(path, bak, sizeof(bak));
+      if (st != SF_OK) { log_line("trade: backup failed for %s", path); return st; }
+    }
     st = sf_write_verified(path, work, size);
     if (st != SF_OK) { log_line("trade: write failed for %s (%s)", path, sf_status_str(st)); return st; }
-    log_line("trade: COMMIT OK -> %s (backup %s)", path, bak);
+    log_line("trade: COMMIT OK -> %s (%s)", path, make_backup ? bak : "no backup");
   }
   return SF_OK;
 }
@@ -597,7 +599,7 @@ static int loc_tag(const TradeLoc* loc) { return loc->kind == TLOC_BOX ? 100 + l
 
 SfStatus sf_trade(const char* pathA, const TradeLoc* locA,
                   const char* pathB, const TradeLoc* locB,
-                  bool commit, uint8_t* work, TradeResult* out) {
+                  bool commit, bool make_backup, uint8_t* work, TradeResult* out) {
   static uint8_t EWRAM_BSS monA[100], monB[100];
   bool tailA = false, tailB = false;
   TradeGame gA, gB; uint16_t givenA, givenB;
@@ -616,19 +618,19 @@ SfStatus sf_trade(const char* pathA, const TradeLoc* locA,
   /* --- dry-run BOTH sides first (validate spliced images; nothing written).
    * A receives B's mon at locA; B receives A's mon at locB. --- */
   uint16_t aF, bF; bool aE, bE;
-  st = trade_one_side_loc(pathA, locA, monB, tailB, false, work, &aF, &aE);
+  st = trade_one_side_loc(pathA, locA, monB, tailB, false, make_backup, work, &aF, &aE);
   if (st != SF_OK) { log_line("trade: dry-run A failed (%s)", sf_status_str(st)); return st; }
-  st = trade_one_side_loc(pathB, locB, monA, tailA, false, work, &bF, &bE);
+  st = trade_one_side_loc(pathB, locB, monA, tailA, false, make_backup, work, &bF, &bE);
   if (st != SF_OK) { log_line("trade: dry-run B failed (%s)", sf_status_str(st)); return st; }
   if (out) { out->a_recv_final = aF; out->b_recv_final = bF; out->a_evolved = aE; out->b_evolved = bE; }
   log_line("trade: dry-run OK (A gets %u%s, B gets %u%s)", aF, aE ? " evo" : "", bF, bE ? " evo" : "");
 
   if (!commit) return SF_OK;
 
-  /* --- commit BOTH (each backed up first, verified write) --- */
-  st = trade_one_side_loc(pathA, locA, monB, tailB, true, work, &aF, &aE);
+  /* --- commit BOTH (each backed up first unless make_backup is off, verified write) --- */
+  st = trade_one_side_loc(pathA, locA, monB, tailB, true, make_backup, work, &aF, &aE);
   if (st != SF_OK) return st;
-  st = trade_one_side_loc(pathB, locB, monA, tailA, true, work, &bF, &bE);
+  st = trade_one_side_loc(pathB, locB, monA, tailA, true, make_backup, work, &bF, &bE);
   if (st != SF_OK) { log_line("trade: B write failed AFTER A committed (A has .bak; mon may be cloned)"); return st; }
   log_line("trade: COMMIT OK - both saves updated");
   return SF_OK;

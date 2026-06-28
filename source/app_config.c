@@ -21,6 +21,8 @@ static char CFG_EWRAM s_last_dir[CFG_DIR_MAX];
 static int            s_quick_mode = 0;
 static int            s_anim = 1;   /* trade/mix animations on by default */
 static int            s_sfx  = 1;   /* sound effects on by default        */
+static int            s_backup   = 1;   /* make a .bak before each write (safe default) */
+static int            s_show_bak = 0;   /* hide .bak files in the browser by default     */
 
 static void store_dir(const char* dir) {
   int i = 0;
@@ -36,6 +38,10 @@ bool config_get_anim_enabled(void)    { return s_anim != 0; }
 void config_set_anim_enabled(bool on) { s_anim = on ? 1 : 0; }
 bool config_get_sfx_enabled(void)     { return s_sfx != 0; }
 void config_set_sfx_enabled(bool on)  { s_sfx = on ? 1 : 0; }
+bool config_get_make_backups(void)    { return s_backup != 0; }
+void config_set_make_backups(bool on) { s_backup = on ? 1 : 0; }
+bool config_get_show_bak(void)        { return s_show_bak != 0; }
+void config_set_show_bak(bool on)     { s_show_bak = on ? 1 : 0; }
 
 bool config_get_last_dir(char* out, int cap) {
   if (!out || cap <= 0) return false;
@@ -52,6 +58,8 @@ void config_load(const char* ini_path) {
   s_quick_mode  = 0;
   s_anim = 1;             /* defaults if the file lacks the key */
   s_sfx  = 1;
+  s_backup   = 1;
+  s_show_bak = 0;
   FIL f;
   if (f_open(&f, ini_path, FA_READ) != FR_OK) return;     /* no file yet: defaults */
   static char CFG_EWRAM buf[512];
@@ -68,6 +76,8 @@ void config_load(const char* ini_path) {
   static const char K_QUICK[] = "quick_mode=";
   static const char K_ANIM[]  = "anim=";
   static const char K_SFX[]   = "sfx=";
+  static const char K_BAK[]   = "backup=";
+  static const char K_SHOWB[] = "show_bak=";
   char* p = buf;
   while (*p) {
     char* line = p;
@@ -97,14 +107,22 @@ void config_load(const char* ini_path) {
       char* v = s + (sizeof(K_SFX) - 1);
       while (*v == ' ' || *v == '\t') v++;
       s_sfx = (*v == '0') ? 0 : 1;
+    } else if (strncmp(s, K_BAK, sizeof(K_BAK) - 1) == 0) {
+      char* v = s + (sizeof(K_BAK) - 1);
+      while (*v == ' ' || *v == '\t') v++;
+      s_backup = (*v == '0') ? 0 : 1;
+    } else if (strncmp(s, K_SHOWB, sizeof(K_SHOWB) - 1) == 0) {
+      char* v = s + (sizeof(K_SHOWB) - 1);
+      while (*v == ' ' || *v == '\t') v++;
+      s_show_bak = (*v == '1') ? 1 : 0;
     }
   }
 }
 
 bool config_save(const char* ini_path) {
-  static char CFG_EWRAM out[CFG_DIR_MAX + 64];
-  int n = siprintf(out, "[pokelinksim]\nlast_dir=%s\nquick_mode=%d\nanim=%d\nsfx=%d\n",
-                   s_last_dir, s_quick_mode, s_anim, s_sfx);
+  static char CFG_EWRAM out[CFG_DIR_MAX + 128];
+  int n = siprintf(out, "[pokelinksim]\nlast_dir=%s\nquick_mode=%d\nanim=%d\nsfx=%d\nbackup=%d\nshow_bak=%d\n",
+                   s_last_dir, s_quick_mode, s_anim, s_sfx, s_backup, s_show_bak);
   if (n <= 0) return false;
   FIL f;
   if (f_open(&f, ini_path, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return false;

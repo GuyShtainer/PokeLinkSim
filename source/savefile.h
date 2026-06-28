@@ -104,10 +104,10 @@ SfStatus sf_mix_multi(const char* const paths[], const Gen3Version vers[], const
  * back in the slot its owner gave from. Each received mon keeps its OT (outsider =>
  * EXP boost) but gets friendship reset, trade evolution, the receiver's Pokedex
  * seen+caught, and a trade-counter bump. `commit == false` is a DRY RUN (validates
- * both spliced images, nothing written); `commit == true` backs up each save
- * (immutable .bak) then writes it with the verified-write path. Omega-only at the
- * call site. `work` is the caller's 128 KiB buffer; `out` (optional) reports what
- * each side gave/received. */
+ * both spliced images, nothing written); `commit == true` writes each with the
+ * verified-write path, backing each up first (immutable .bak) when `make_backup`.
+ * Omega-only at the call site. `work` is the caller's 128 KiB buffer; `out`
+ * (optional) reports what each side gave/received. */
 typedef struct {
   TradeGame gameA, gameB;
   uint16_t  givenA, givenB;            /* species each side handed over          */
@@ -117,6 +117,6 @@ typedef struct {
 
 SfStatus sf_trade(const char* pathA, const TradeLoc* locA,
                   const char* pathB, const TradeLoc* locB,
-                  bool commit, uint8_t* work, TradeResult* out);
+                  bool commit, bool make_backup, uint8_t* work, TradeResult* out);
 
 #endif /* SAVEFILE_H */

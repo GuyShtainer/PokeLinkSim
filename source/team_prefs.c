@@ -73,6 +73,15 @@ static long js_num(Js* j) {
   return sign * v;
 }
 
+/* Unsigned 32-bit read: PID can exceed LONG_MAX on the GBA (32-bit long), which
+ * js_num would mangle, so parse it into a uint32_t. */
+static uint32_t js_u32(Js* j) {
+  js_ws(j);
+  uint32_t v = 0;
+  while (j->p < j->end && *j->p >= '0' && *j->p <= '9') { v = v * 10u + (uint32_t)(*j->p - '0'); j->p++; }
+  return v;
+}
+
 /* Skip any single JSON value (string / number / bool / null / object / array). */
 static void js_skip(Js* j) {
   js_ws(j);
@@ -119,6 +128,7 @@ static void parse_mons(Js* j, TpTeam* t) {
         if      (strcmp(key, "sp")   == 0) m.species = (uint16_t)js_num(j);
         else if (strcmp(key, "nick") == 0) js_str(j, m.nick, sizeof m.nick);
         else if (strcmp(key, "keep") == 0) m.chosen = (uint8_t)(js_num(j) ? 1 : 0);
+        else if (strcmp(key, "pid")  == 0) m.pid = js_u32(j);
         else js_skip(j);
       } while (js_ch(j, ','));
     }
@@ -187,6 +197,14 @@ static int put_uint(char* b, int len, int cap, unsigned v) {
   while (n-- > 0 && len < cap - 1) b[len++] = tmp[n];
   return len;
 }
+/* Like put_uint but for a full 32-bit value (PID needs up to 10 digits). */
+static int put_u32(char* b, int len, int cap, uint32_t v) {
+  char tmp[12]; int n = 0;
+  if (v == 0) tmp[n++] = '0';
+  while (v && n < 12) { tmp[n++] = (char)('0' + v % 10u); v /= 10u; }
+  while (n-- > 0 && len < cap - 1) b[len++] = tmp[n];
+  return len;
+}
 /* Emit a JSON string body with " and \ escaped (our names contain neither, but
  * a hand-edited file might). */
 static int put_jstr(char* b, int len, int cap, const char* s) {
@@ -219,6 +237,7 @@ int tp_serialize(char* buf, int cap) {
       len = put(buf, len, cap, "{\"sp\":");      len = put_uint(buf, len, cap, t->mon[k].species);
       len = put(buf, len, cap, ",\"nick\":");    len = put_jstr(buf, len, cap, t->mon[k].nick);
       len = put(buf, len, cap, ",\"keep\":");    len = put_uint(buf, len, cap, t->mon[k].chosen ? 1 : 0);
+      len = put(buf, len, cap, ",\"pid\":");     len = put_u32(buf, len, cap, t->mon[k].pid);
       len = put(buf, len, cap, "}");
     }
     len = put(buf, len, cap, "]}");
@@ -285,8 +304,52 @@ void tp_update(uint8_t game, const char* trainer, uint16_t tid_public,
     t->mon[n].species = dp->mon[i].species;
     copy_trunc(t->mon[n].nick, dp->mon[i].nickname, TP_NICK_LEN);
     t->mon[n].chosen = chk[i] ? 1 : 0;
+    t->mon[n].pid = 0;       /* tp_update is the legacy party-only path -> no PID */
     n++;
   }
+  t->n = (uint8_t)n;
+}
+
+bool tp_team_has(const TpTeam* t, uint32_t pid, uint16_t species, const char* nick, bool pid_only) {
+  if (!t) return false;
+  for (int k = 0; k < t->n; k++) {
+    if (!t->mon[k].chosen) continue;             /* only entries that were kept */
+    if (t->mon[k].pid) {                          /* PID present -> definitive match */
+      if (t->mon[k].pid == pid) return true;
+    } else if (!pid_only &&                       /* legacy entry: species+nick (party only) */
+               t->mon[k].species == species &&
+               strncmp(t->mon[k].nick, nick, TP_NICK_LEN - 1) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/* Find this team's slot, or claim a fresh one (FIFO-evicting the oldest when full). */
+static TpTeam* tp_slot(uint8_t game, const char* trainer, uint16_t tid_public) {
+  for (int i = 0; i < g_nteams; i++) {
+    if (g_teams[i].used && g_teams[i].game == game &&
+        g_teams[i].tid_public == tid_public && strcmp(g_teams[i].trainer, trainer) == 0)
+      return &g_teams[i];
+  }
+  if (g_nteams >= TP_MAX_TEAMS) {                 /* FIFO-evict the oldest */
+    for (int i = 1; i < TP_MAX_TEAMS; i++) g_teams[i - 1] = g_teams[i];
+    g_nteams = TP_MAX_TEAMS - 1;
+  }
+  return &g_teams[g_nteams++];
+}
+
+void tp_set_team(uint8_t game, const char* trainer, uint16_t tid_public,
+                 uint16_t tid_secret, const TpMon mons[], int n) {
+  TpTeam* t = tp_slot(game, trainer, tid_public);
+  memset(t, 0, sizeof(*t));
+  t->used = 1;
+  t->game = game;
+  t->tid_public = tid_public;
+  t->tid_secret = tid_secret;
+  copy_trunc(t->trainer, trainer, sizeof t->trainer);
+  if (n > TP_MAX_MON) n = TP_MAX_MON;
+  for (int i = 0; i < n; i++) t->mon[i] = mons[i];
   t->n = (uint8_t)n;
 }
 

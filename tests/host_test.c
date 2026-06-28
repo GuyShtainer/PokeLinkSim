@@ -780,6 +780,42 @@ static void test_team_prefs(void) {
   assert(tp_parse("{ this is not valid json", 24) == 0);
   assert(tp_parse("", 0) == 0);
 
+  /* ---- PID-based chosen set (party + PC), survives moves ---------------- */
+  tp_reset();
+  TpMon team[3];
+  /* PID 0xC0FFEE11 is > LONG_MAX (2147483647): exercises the unsigned 32-bit
+   * serialize/parse path that plain js_num/put_uint would have mangled. */
+  team[0] = (TpMon){ .species = 25,  .pid = 0xC0FFEE11u, .chosen = 1 };  /* a party mon */
+  team[1] = (TpMon){ .species = 130, .pid = 0x0000ABCDu, .chosen = 1 };  /* a PC-box mon */
+  team[2] = (TpMon){ .species = 6,   .pid = 0x12345678u, .chosen = 1 };
+  snprintf(team[0].nick, TP_NICK_LEN, "%s", "PIKA");
+  snprintf(team[1].nick, TP_NICK_LEN, "%s", "GYA");
+  snprintf(team[2].nick, TP_NICK_LEN, "%s", "ZARD");
+  tp_set_team(0, "RED", 7777, 8888, team, 3);
+
+  /* round-trip through JSON so the big PID is exercised end-to-end */
+  char pbuf[2048];
+  int plen = tp_serialize(pbuf, sizeof pbuf);
+  assert(tp_parse(pbuf, plen) == 1);
+  const TpTeam* tR = tp_find(0, "RED", 7777);
+  assert(tR && tR->n == 3);
+
+  /* matched by PID regardless of where the mon now lives (pid_only true = PC scan) */
+  assert(tp_team_has(tR, 0xC0FFEE11u, 25,  "PIKA", true));   /* found by PID */
+  assert(tp_team_has(tR, 0x0000ABCDu, 130, "GYA",  true));
+  assert(tp_team_has(tR, 0x12345678u, 6,   "ZARD", true));
+  /* a different PID (mon moved/replaced) is NOT a member, even if species matches */
+  assert(!tp_team_has(tR, 0x99999999u, 25, "PIKA", true));
+  /* legacy fallback: a PID-less stored entry matches by species+nick only when
+   * pid_only is false (party), never when scanning boxes (pid_only true) */
+  tp_reset();
+  TpMon legacy = (TpMon){ .species = 1, .pid = 0, .chosen = 1 };
+  snprintf(legacy.nick, TP_NICK_LEN, "%s", "BULBA");
+  tp_set_team(0, "OAK", 1, 2, &legacy, 1);
+  const TpTeam* tL = tp_find(0, "OAK", 1);
+  assert(tp_team_has(tL, 0xDEADBEEFu, 1, "BULBA", false));   /* party: species+nick ok */
+  assert(!tp_team_has(tL, 0xDEADBEEFu, 1, "BULBA", true));   /* box scan: PID-only, no match */
+
   printf("TEAM PREFS TESTS PASSED\n");
 }
 

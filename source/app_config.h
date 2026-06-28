@@ -17,6 +17,10 @@ bool config_get_anim_enabled(void);            /* trade/mix animations on?      
 void config_set_anim_enabled(bool on);
 bool config_get_sfx_enabled(void);             /* sound effects on?                          */
 void config_set_sfx_enabled(bool on);
+bool config_get_make_backups(void);            /* make an immutable .bak before each write?  */
+void config_set_make_backups(bool on);
+bool config_get_show_bak(void);                /* list/use .bak backup files in the browser? */
+void config_set_show_bak(bool on);
 bool config_save(const char* ini_path);        /* write the INI back to the SD card         */
 
 #endif /* APP_CONFIG_H */
