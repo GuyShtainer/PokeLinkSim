@@ -50,6 +50,7 @@
 #include "sfx.h"          /* PSG jingles (Phase 3) */
 #include "box_oam.h"      /* hardware-OBJ box icons + cursor + marks */
 #include "box_view.h"     /* PokeDNA-look box chrome (wallpaper/panel/banner) */
+#include "pls_summary.h"  /* PokeDNA-look 8-card stats view (view-only) */
 
 /* All app files live in one folder (created at startup) so the SD root stays tidy.
  * Put PokeLinkSim.gba in /pokelinksim/ too and everything sits together. */
@@ -692,64 +693,9 @@ static void build_choice(int s, SbPartyChoice* out) {
   }
 }
 
-/* Full-screen stats for one mon (richer than party-only: nature + IV/EV sums).
- * `chosen` greys the sprite + dims the header when the mon is toggled out. */
-static void render_mon_stats(const PkMon* m, const char* owner, bool chosen) {
-  char line[48];
-  ui_clear();
-  ui_text(4, 2, UI_TITLE, "POKEMON");
-  if (owner) ui_text(64, 2, UI_DIM, owner);
-  draw_mon32(8, 14, m->species, !chosen);
-  ui_text(48, 14, chosen ? UI_TEXT : UI_DIM, m->nickname[0] ? m->nickname : "?");
-  ui_text(48, 26, UI_TITLE, gen3_species_name(m->species));
-  siprintf(line, "Lv%d  %s  %s", m->level, pk_nature_name(m->nature), chosen ? "(in)" : "(out)");
-  ui_text(48, 38, chosen ? UI_TEXT : UI_DIM, line);
-  siprintf(line, "Held: %s", m->heldItem ? gen3_item_name(m->heldItem) : "(none)");
-  ui_text(8, 52, UI_DIM, line);
-
-  ui_text(8, 66, UI_TITLE, "Stats");
-  siprintf(line, "HP %3d   Atk %3d", m->stats[0], m->stats[1]); ui_text(8, 78, UI_TEXT, line);
-  siprintf(line, "Def %3d  Spe %3d", m->stats[2], m->stats[3]); ui_text(8, 90, UI_TEXT, line);
-  siprintf(line, "SpA %3d  SpD %3d", m->stats[4], m->stats[5]); ui_text(8, 102, UI_TEXT, line);
-  int ivsum = m->ivs[0]+m->ivs[1]+m->ivs[2]+m->ivs[3]+m->ivs[4]+m->ivs[5];
-  siprintf(line, "IVsum %d   EVsum %d", ivsum, m->evSum); ui_text(8, 114, UI_DIM, line);
-
-  ui_text(8, 124, UI_TITLE, "Moves");
-  ui_text(8,   134, UI_TEXT, gen3_move_name(m->moves[0]));
-  ui_text(8,   144, UI_TEXT, gen3_move_name(m->moves[1]));
-  ui_text(124, 134, UI_TEXT, gen3_move_name(m->moves[2]));
-  ui_text(124, 144, UI_TEXT, gen3_move_name(m->moves[3]));
-  ui_text(2, FOOT_Y, UI_DIM, "D-pad next  A in/out  B back");
-}
-
-/* Flip through the occupied mons of the current view (party or one box) with the
- * D-pad; A toggles the shown mon in/out of the team; B or SELECT returns. */
-static void team_stats_screen(int s, PkMon* arr, int nslots, uint8_t src, uint8_t box,
-                              const char* owner, int* cur) {
-  int c = *cur;
-  bool dirty = true;
-  while (1) {
-    if (arr[c].species == 0) {                  /* land on the first occupied */
-      int f = -1;
-      for (int i = 0; i < nslots; i++) if (arr[i].species) { f = i; break; }
-      if (f < 0) return;
-      c = f;
-    }
-    bool chosen = chosen_find(s, src, box, (uint8_t)c) >= 0;
-    if (dirty) { render_mon_stats(&arr[c], owner, chosen); dirty = false; }
-    vsync();
-    u16 hit = key_hit(KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN | KEY_A | KEY_B | KEY_SELECT);
-    if (!hit) continue;
-    if (hit & (KEY_B | KEY_SELECT)) { *cur = c; return; }
-    if (hit & KEY_A) {
-      chosen_toggle(s, src, box, (uint8_t)c, &arr[c]); dirty = true;
-    } else if (hit & (KEY_RIGHT | KEY_DOWN)) {
-      for (int i = c + 1; i < nslots; i++) if (arr[i].species) { c = i; dirty = true; break; }
-    } else if (hit & (KEY_LEFT | KEY_UP)) {
-      for (int i = c - 1; i >= 0; i--) if (arr[i].species) { c = i; dirty = true; break; }
-    }
-  }
-}
+/* (render_mon_stats + team_stats_screen removed -- the stats view is now pls_inspect,
+ *  the PokeDNA-look 8-card view-only summary in pls_summary.c. The mix in/out toggle
+ *  that team_stats_screen offered is done with A in the grid / party view instead.) */
 
 /* ---- combined two-save register screen (side-by-side) ----------------------
  * Both parties are shown at once (left = save 0, right = save 1). Shoulder L/R
@@ -912,7 +858,7 @@ static void box_pick_modal(int s, const char* owner) {
     else if (hit & KEY_SELECT) {
       if (g_boxmons[cur].species) {
         boxoam_suspend();
-        int c = cur; team_stats_screen(s, g_boxmons, G3_IN_BOX, TP_PC, (uint8_t)box, owner, &c); cur = c;
+        pls_inspect(&g_boxmons[cur]);                       /* PokeDNA-look 8-card stats */
         boxoam_resume();
         rdr_chrome = rdr_marks = true;                      /* stats screen overwrote the bitmap */
       }
@@ -978,7 +924,7 @@ static int box_trade_modal(int slot, const char* owner, TradeLoc* out) {
     else if (hit & KEY_SELECT) {
       if (g_boxmons[cur].species) {
         boxoam_suspend();
-        render_mon_stats(&g_boxmons[cur], owner, true); wait_keys(KEY_B | KEY_SELECT);
+        pls_inspect(&g_boxmons[cur]);                       /* PokeDNA-look 8-card stats */
         boxoam_resume();
         rdr_chrome = true;
       }
@@ -1046,7 +992,7 @@ static bool pick_one_team(const BrEntry* e, const char* path, Gen3Version ver,
     if (hit & KEY_B) return false;                 /* cancel the whole mix */
     else if (hit & (KEY_L | KEY_R)) box_pick_modal(0, owner);   /* PokeDNA-look PC box picker */
     else if (hit & KEY_SELECT) {
-      if (g_npty[0]) { int cur = cell; team_stats_screen(0, g_pty[0], 6, TP_PARTY, 0, owner, &cur); gcol = cur % 3; grow = cur / 3; }
+      if (cell < g_npty[0]) pls_inspect(&g_pty[0][cell]);    /* PokeDNA-look 8-card stats */
     }
     else if (hit & KEY_A) {
       if (cell < g_npty[0] && !chosen_toggle(0, TP_PARTY, 0, (uint8_t)cell, &g_pty[0][cell])) warn = "Team is full (6)!";
@@ -1454,7 +1400,7 @@ static bool trade_pick_mon(const char* path, const BrEntry* e, TradeLoc* out_loc
                       out_loc->box = 0; out_loc->bslot = 0; return true; }
       else if (box_trade_modal(slot, owner, out_loc) == 1) return true;
     }
-    else if (hit & KEY_SELECT) { if (occ[cur]) { render_mon_stats(&g_party[cur], owner, true); wait_keys(KEY_B | KEY_SELECT); } }
+    else if (hit & KEY_SELECT) { if (occ[cur]) pls_inspect(&g_party[cur]); }   /* PokeDNA-look 8-card stats */
     else if (mv & (KEY_LEFT | KEY_UP))    { for (int i = cur - 1; i >= 0; i--) if (occ[i]) { cur = i; break; } }
     else if (mv & (KEY_RIGHT | KEY_DOWN)) { for (int i = cur + 1; i < 6; i++)  if (occ[i]) { cur = i; break; } }
   }
