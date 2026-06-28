@@ -926,11 +926,13 @@ static void box_pick_modal(int s, const char* owner) {
       if (mv & KEY_LEFT) {
         if (col > 0) cur--;
         else { box = (box + G3_TOTAL_BOXES - 1) % G3_TOTAL_BOXES; g_curbox[s] = box;
-               read_box_into(g_save, g_mslot[s], box); boxoam_load_box(g_boxmons); cur = row * 6 + 5; rdr_chrome = rdr_marks = true; }
+               read_box_into(g_save, g_mslot[s], box); boxoam_load_box(g_boxmons); cur = row * 6 + 5;
+               frame = 0; tick = 0; rdr_chrome = rdr_marks = true; }   /* load_box reset s_frame=0; re-sync the bob phase */
       } else if (mv & KEY_RIGHT) {
         if (col < 5) cur++;
         else { box = (box + 1) % G3_TOTAL_BOXES; g_curbox[s] = box;
-               read_box_into(g_save, g_mslot[s], box); boxoam_load_box(g_boxmons); cur = row * 6; rdr_chrome = rdr_marks = true; }
+               read_box_into(g_save, g_mslot[s], box); boxoam_load_box(g_boxmons); cur = row * 6;
+               frame = 0; tick = 0; rdr_chrome = rdr_marks = true; }
       } else if (mv & KEY_UP)   { cur = (row > 0) ? cur - 6 : cur + 24; }
       else if (mv & KEY_DOWN)   { cur = (row < 4) ? cur + 6 : cur - 24; }
       rdr_panel = true;

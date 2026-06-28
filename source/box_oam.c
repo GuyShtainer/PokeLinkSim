@@ -193,7 +193,10 @@ void boxoam_marks(const bool picked[30]) {
   for (int s = 0; s < 30 && m < OE_MARKN; s++) {
     if (!picked[s]) continue;
     int x = GRID_X + (s % COLS) * CELL_W + 15;
-    int y = GRID_Y + (s / COLS) * CELL_H + 13 + s_bob;
+    /* No + s_bob: the mark is a static corner badge -- the 1px idle bob of the icon
+     * under it is imperceptible, and tracking it would desync (set_bob re-places only
+     * the icon entries, not the marks). */
+    int y = GRID_Y + (s / COLS) * CELL_H + 13;
     obj_set_attr(oe(OE_MARK0 + m),
                  ATTR0_SQUARE | ATTR0_4BPP | (y & ATTR0_Y_MASK),
                  ATTR1_SIZE_8 | (x & ATTR1_X_MASK),
