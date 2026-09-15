@@ -58,6 +58,7 @@
 #define LOG_PATH    APP_DIR "/log.txt"
 #define PREFS_PATH  APP_DIR "/teams.json"
 #define CONFIG_PATH APP_DIR "/settings.ini"
+#define LASTMIX_PATH APP_DIR "/lastmix.txt"   /* save set of the last mix, for the 1-Tap launcher */
 #define BR_MAX    128
 #define BR_NAME   64
 #define PATH_MAX  256
@@ -793,6 +794,14 @@ static void remember_team_choice(int s, const BrEntry* e) {
   tp_set_team(e->game, e->trainer, e->tid_public, e->tid_secret, mons, n);
 }
 
+/* Unchoose every mon (party AND PC-box picks) for save `s` in one shot -- so you
+ * never have to hunt a PC-picked mon down to cancel it. In-memory only; nothing is
+ * written, so re-picking is free. Mirrors setup_save's reset. */
+static void chosen_clear(int s) {
+  for (int i = 0; i < 6; i++) g_chosen[s][i].in_use = 0;
+  g_nchosen[s] = 0;
+}
+
 /* Ensure save `s`'s file is the one resident in g_save (needed for PC box reads). */
 static void ensure_loaded(int s) {
   if (g_loaded == s) return;
@@ -891,7 +900,7 @@ static void box_pick_modal(int s, const char* owner) {
 /* PokeDNA-look modal PC-box picker for the TRADE flow (single pick). The save must be
  * resident in g_save; `slot` is its save slot. Returns 1 with *out set (TLOC_BOX) when
  * a mon is picked, or 0 when the user backs out (B / L / R) to the party view. */
-static int box_trade_modal(int slot, const char* owner, TradeLoc* out) {
+static int __attribute__((unused)) box_trade_modal(int slot, const char* owner, TradeLoc* out) {   /* superseded by trade_pick_list */
   uint8_t wpid[14]; read_box_wallpapers(slot, wpid);
   int box = 0, cur = 0, bob = 0, frame = 0, tick = 0;
   read_box_into(g_save, slot, box);
@@ -974,7 +983,7 @@ static bool pick_one_team(const BrEntry* e, const char* path, Gen3Version ver,
       ui_text(2, 0, UI_TITLE, hdr);
       ui_text(150, 0, UI_DIM, "up to 6");
       render_team_side(0, 60, owner, cell);
-      ui_text(2, FOOT_Y, warn ? UI_WARN : UI_DIM, warn ? warn : "A pick L/R PC SEL stat START");
+      ui_text(2, FOOT_Y, warn ? UI_WARN : UI_DIM, warn ? warn : "A pk L PC R clr SEL st START");
       dirty = false;
     }
     vsync();
@@ -990,7 +999,12 @@ static bool pick_one_team(const BrEntry* e, const char* path, Gen3Version ver,
       return true;
     }
     if (hit & KEY_B) return false;                 /* cancel the whole mix */
-    else if (hit & (KEY_L | KEY_R)) box_pick_modal(0, owner);   /* PokeDNA-look PC box picker */
+    else if (hit & KEY_L) box_pick_modal(0, owner);            /* PokeDNA-look PC box picker */
+    else if (hit & KEY_R) {                                    /* clear ALL picks (party + PC) */
+      chosen_clear(0);
+      if (config_get_sfx_enabled()) sfx_play(SFX_CANCEL);
+      warn = "Cleared all picks";
+    }
     else if (hit & KEY_SELECT) {
       if (cell < g_npty[0]) pls_inspect(&g_pty[0][cell]);    /* PokeDNA-look 8-card stats */
     }
@@ -1040,35 +1054,81 @@ static void play_jingle(int id, int frames) {
   sfx_silence();
 }
 
-/* Trade animation: the two mons slide in, flash, and swap out. */
+/* ---- redesigned trade + record-mix animations (procedural, art-free) ------ *
+ * Per design/spec/ Animations: trade = two orbs arc past each other, crossover
+ * flash + ring + sparks, land swapped; mix = a node per save around a hub,
+ * particles converge, burst -> result. Themed by the active palette; honour the
+ * Animations toggle and hold-R fast-forward. Abstract orbs (not sprites) so they
+ * look identical on the art-free build. */
+
+static void ui_disc(int cx, int cy, int r, u16 c);   /* defined with the menu helpers */
+
+/* 16-point unit circle (x,y * 256) for cheap ring outlines + node placement */
+static const int CIRC_X[16] = { 256, 236, 181,  98,   0, -98,-181,-236,-256,-236,-181, -98,   0,  98, 181, 236 };
+static const int CIRC_Y[16] = {   0,  98, 181, 236, 256, 236, 181,  98,   0, -98,-181,-236,-256,-236,-181, -98 };
+
+static void ring_poly(int cx, int cy, int r, u16 c) {   /* 16-gon ring of radius r */
+  int px = cx + r, py = cy;
+  for (int i = 1; i <= 16; i++) {
+    int a = i & 15, nx = cx + (CIRC_X[a] * r >> 8), ny = cy + (CIRC_Y[a] * r >> 8);
+    m3_line(px, py, nx, ny, c); px = nx; py = ny;
+  }
+}
+
+static void orb(int cx, int cy, int r, u16 body, u16 core) {   /* glow + body + bright core */
+  ui_disc(cx, cy, r + 1, g_theme.line);
+  ui_disc(cx, cy, r, body);
+  ui_disc(cx, cy, r / 2, core);
+}
+
+/* the actual 32x32 mon sprite (centred at cx,cy) when the local icon pack is
+ * built; falls back to an abstract orb on the art-free build. */
+static void draw_mon_or_orb(int cx, int cy, int r, const u16* icon, u16 body, u16 core) {
+  if (icon) ui_icon32(cx - 16, cy - 16, icon);
+  else      orb(cx, cy, r, body, core);
+}
+
+static void burst_fx(int cx, int cy, int t, u16 ring, u16 inner) {   /* flash -> ring + sparks */
+  if (t < 3) { m3_fill(g_theme.text); return; }               /* white flash */
+  ui_clear();
+  int r = 6 + t * 6;
+  ring_poly(cx, cy, r, ring);
+  ring_poly(cx, cy, r / 2, inner);
+  for (int k = 0; k < 16; k += 2)
+    m3_line(cx, cy, cx + (CIRC_X[k] * r >> 8), cy + (CIRC_Y[k] * r >> 8), g_theme.gold);
+}
+
+/* Trade: two orbs arc past each other (one high, one low), meet centre -> flash +
+ * expanding ring + sparks, then land swapped. ~2.4s. */
 static void trade_animation(uint16_t spA, uint16_t spB) {
-  if (!config_get_anim_enabled()) { play_jingle(SFX_TRADE, 30); return; }  /* sound only */
-  const u16* iA = mon_icon_for(spA);
+  if (!config_get_anim_enabled()) { play_jingle(SFX_TRADE, 30); return; }
+  const int cx = 120, cy = 80;
+  u16 cA = g_theme.accent, cB = g_theme.ok, core = g_theme.text;
+  const u16* iA = mon_icon_for(spA);       /* real sprites when the icon pack is built */
   const u16* iB = mon_icon_for(spB);
   sfx_play(SFX_TRADE);
-  for (int t = 0; t <= 30; t += anim_fast()) {              /* slide toward centre */
+  for (int t = 0; t <= 48; t += anim_fast()) {              /* arc inward, crossing */
     ui_clear();
-    ui_text(84, 8, UI_TITLE, "TRADING...");
-    if (iA) ui_icon32(-32 + (132 * t) / 30, 64, iA);
-    if (iB) ui_icon32(240 - (132 * t) / 30, 64, iB);
+    ui_text(84, 10, UI_TITLE, "TRADING");
+    int ax = -20 + (cx + 20) * t / 48, bx = 260 - (cx + 20) * t / 48;
+    int arc = (t * (48 - t)) / 24;
+    draw_mon_or_orb(ax, cy - arc, 12, iA, cA, core);
+    draw_mon_or_orb(bx, cy + arc, 12, iB, cB, core);
     ui_text(2, FOOT_Y, UI_DIM, "hold R = fast");
     anim_frame();
   }
-  for (int t = 0; t < 6; t += anim_fast()) {                /* flash */
-    m3_fill((t & 1) ? UI_TEXT : UI_BG);
-    anim_frame();
-  }
-  for (int t = 0; t <= 30; t += anim_fast()) {              /* swap outward */
+  for (int t = 0; t < 18; t += anim_fast()) { burst_fx(cx, cy, t, g_theme.accent, g_theme.gold); anim_frame(); }
+  for (int t = 0; t <= 40; t += anim_fast()) {              /* settle swapped */
     ui_clear();
-    ui_text(84, 8, UI_TITLE, "TRADING...");
-    if (iA) ui_icon32(100 + (140 * t) / 30, 64, iA);
-    if (iB) ui_icon32(108 - (140 * t) / 30, 64, iB);
+    ui_text(84, 10, UI_TITLE, "TRADING");
+    draw_mon_or_orb(cx + 120 * t / 40, cy, 12, iA, cA, core);
+    draw_mon_or_orb(cx - 120 * t / 40, cy, 12, iB, cB, core);
     anim_frame();
   }
   sfx_silence();
 }
 
-/* Post-write celebration showing what each side received. */
+/* Post-write celebration: the two received orbs pulse under a ring. */
 static void trade_success_anim(uint16_t spA_recv, uint16_t spB_recv) {
   if (!config_get_anim_enabled()) { play_jingle(SFX_SUCCESS, 45); return; }
   const u16* iA = mon_icon_for(spA_recv);
@@ -1076,12 +1136,45 @@ static void trade_success_anim(uint16_t spA_recv, uint16_t spB_recv) {
   sfx_play(SFX_SUCCESS);
   for (int t = 0; t < 55; t += anim_fast()) {
     ui_clear();
-    ui_text(66, 24, UI_OK, "TRADE COMPLETE!");
-    if (iA) ui_icon32(66, 78, iA);
-    if (iB) ui_icon32(138, 78, iB);
-    if (t & 8) { m3_frame(62, 74, 102, 114, UI_TITLE); m3_frame(134, 74, 174, 114, UI_TITLE); }
+    ui_text(60, 22, UI_OK, "TRADE COMPLETE");
+    int pr = 12 + ((t >> 2) & 3);
+    draw_mon_or_orb(88, 84, pr, iA, g_theme.accent, g_theme.text);
+    draw_mon_or_orb(152, 84, pr, iB, g_theme.ok, g_theme.text);
+    if (t & 8) { ring_poly(88, 84, 22, g_theme.gold); ring_poly(152, 84, 22, g_theme.gold); }  /* pulsing aura */
     anim_frame();
   }
+  sfx_silence();
+}
+
+/* Record-mix: `n` save-nodes around a hub, particles stream inward, then a burst.
+ * Caller shows the result afterward. n clamped to 2..4. */
+static void mix_anim_play(int n) {
+  if (n < 2) n = 2; else if (n > 4) n = 4;
+  if (!config_get_anim_enabled()) { play_jingle(SFX_SUCCESS, 30); return; }
+  const int cx = 120, cy = 84, R = 52;
+  int nx[4], ny[4];
+  for (int i = 0; i < n; i++) {                            /* spread nodes around hub */
+    int a = (i * 16) / n;
+    nx[i] = cx + (CIRC_X[a] * R >> 8);
+    ny[i] = cy + (CIRC_Y[a] * R >> 8);
+  }
+  sfx_play(SFX_SUCCESS);
+  for (int t = 0; t <= 60; t += anim_fast()) {             /* particles node -> hub */
+    ui_clear();
+    ui_text(78, 10, UI_TITLE, "MIXING");
+    ring_poly(cx, cy, R + 14, g_theme.line);
+    for (int i = 0; i < n; i++) {
+      orb(nx[i], ny[i], 9, g_theme.accent, g_theme.text);
+      for (int p = 0; p < 3; p++) {
+        int u = (t * 4 + p * 20) % 60;
+        ui_disc(nx[i] + (cx - nx[i]) * u / 60, ny[i] + (cy - ny[i]) * u / 60, 2, g_theme.gold);
+      }
+    }
+    orb(cx, cy, 10, g_theme.ok, g_theme.text);             /* the hub */
+    ui_text(2, FOOT_Y, UI_DIM, "hold R = fast");
+    anim_frame();
+  }
+  for (int t = 0; t < 16; t += anim_fast()) { burst_fx(cx, cy, t, g_theme.ok, g_theme.accent); anim_frame(); }
   sfx_silence();
 }
 
@@ -1108,6 +1201,25 @@ static bool quick_confirm_multi(const BrEntry ents[], int n) {
   ui_text(6, 138, UI_OK,   "A = mix now    B = cancel");
   u16 c = wait_keys(KEY_A | KEY_B);
   return (c & KEY_A) != 0;
+}
+
+/* Persist the exact save set of the most recent successful mix so the 1-Tap
+ * launcher ROM (PLS_TURBO build) can replay it hands-free. Each save's Pokemon
+ * choices already live in teams.json (by identity + PID); here we store only the
+ * identity + path + version needed to re-open each save and look its team up.
+ * Format: "n=<count>\n" then one "ver|game|tidpub|tidsec|trainer|path" per save. */
+static void save_lastmix(const char* const paths[], const Gen3Version vers[],
+                         const BrEntry ents[], int n) {
+  static char EWRAM_BSS lm[(PATH_MAX + 48) * MIX_MAX_SAVES + 24];
+  int o = siprintf(lm, "n=%d\n", n);
+  for (int i = 0; i < n; i++)
+    o += siprintf(lm + o, "%d|%u|%u|%u|%s|%s\n",
+                  (int)vers[i], (unsigned)ents[i].game,
+                  (unsigned)ents[i].tid_public, (unsigned)ents[i].tid_secret,
+                  ents[i].trainer[0] ? ents[i].trainer : "?", paths[i]);
+  FIL f;
+  if (f_open(&f, LASTMIX_PATH, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return;
+  UINT bw; f_write(&f, lm, (UINT)o, &bw); f_close(&f);
 }
 
 static void quick_mix_flow_multi(const char* paths[], Gen3Version vers[], const BrEntry ents[], int n) {
@@ -1146,6 +1258,7 @@ static void quick_mix_flow_multi(const char* paths[], Gen3Version vers[], const 
     result_screen("QUICK MIX FAILED", UI_DANGER, sf_status_str(cst), bak ? "Backups kept (.bak)." : "No backup made.");
     return;
   }
+  save_lastmix(paths, vers, ents, n);   /* remember this set for the 1-Tap launcher */
   ui_clear();
   ui_text(6, 60, UI_OK,   bak ? "MIX COMPLETE (backed up)" : "MIX COMPLETE (no backup)");
   ui_text(6, 78, UI_TEXT, "Rebooting to flashcart...");
@@ -1241,7 +1354,8 @@ static void run_mix_flow(void) {
 
   if (cst == SF_OK) {
     tp_save(PREFS_PATH);   /* each save's choice was tp_set_team'd in pick_one_team */
-    play_jingle(SFX_SUCCESS, 45);
+    save_lastmix(cpaths, vers, ents, n);   /* remember this set for the 1-Tap launcher */
+    mix_anim_play(n);      /* redesigned record-mix animation (was a bare jingle) */
     result_screen("MIX COMPLETE", UI_OK, bak ? "All saves updated & backed up." : "All saves updated (no .bak).",
                   "Load in-game; bases battleable.");
   } else {
@@ -1336,7 +1450,7 @@ static bool trade_browse_pick(const char* title, const char* exclude, char* out_
 /* Pick one Pokemon to trade -- from the live party OR any of the 14 PC boxes.
  * Shoulder L/R flips between the party row and the PC-box grid (D-pad <> changes
  * box at the grid edges). Eggs/empties aren't selectable. Fills `out_loc`. */
-static bool trade_pick_mon(const char* path, const BrEntry* e, TradeLoc* out_loc) {
+static bool __attribute__((unused)) trade_pick_mon(const char* path, const BrEntry* e, TradeLoc* out_loc) {   /* superseded by trade_pick_list */
   u32 sz = load_path(path);
   Gen3SaveInfo info;
   if (!sz || !gen3_parse(g_save, sz, &info) || !info.sb1_ok) {
@@ -1406,7 +1520,7 @@ static bool trade_pick_mon(const char* path, const BrEntry* e, TradeLoc* out_loc
   }
 }
 
-static bool trade_confirm(const BrEntry* a, const BrEntry* b, const TradeResult* tr) {
+static bool __attribute__((unused)) trade_confirm(const BrEntry* a, const BrEntry* b, const TradeResult* tr) {   /* superseded by trade_confirm_multi */
   ui_clear();
   char line[48];
   ui_text(6, 4, UI_TITLE, "CONFIRM TRADE");
@@ -1424,60 +1538,225 @@ static bool trade_confirm(const BrEntry* a, const BrEntry* b, const TradeResult*
   return (c & KEY_A) != 0;
 }
 
+/* ---- multi-mon head-to-head trade: ordered N-for-N picker + flow -------------
+ * Build an ORDERED list of mons from each save (party + PC boxes), forcing equal
+ * counts so it's a real trade; pair i of A swaps with pair i of B, each keeping its
+ * own party/PC position. The second picker shows the A<->B pairing on the left. */
+
+#define TRADE_UI_MAX 8   /* mons per side (kept realistic; fits the no-scroll preview) */
+
+static bool tloc_eq(const TradeLoc* a, const TradeLoc* b) {
+  if (a->kind != b->kind) return false;
+  return a->kind == TLOC_PARTY ? (a->pslot == b->pslot)
+                               : (a->box == b->box && a->bslot == b->bslot);
+}
+static int tloc_find(const TradeLoc locs[], int n, const TradeLoc* q) {
+  for (int i = 0; i < n; i++) if (tloc_eq(&locs[i], q)) return i;
+  return -1;
+}
+/* build the TradeLoc for cell `c` of the current container (-1 = party, else box) */
+static TradeLoc tloc_of(int container, int c) {
+  TradeLoc q;
+  q.kind  = (container < 0) ? TLOC_PARTY : TLOC_BOX;
+  q.pslot = (uint8_t)(container < 0 ? c : 0);
+  q.box   = (uint8_t)(container < 0 ? 0 : container);
+  q.bslot = (uint8_t)(container < 0 ? 0 : c);
+  return q;
+}
+
+/* One save's ordered multi-pick over the party + 14 PC boxes. A adds/removes (picked
+ * mons show their 1-based order), L/R switches container, SELECT stats, START confirms.
+ * side 0 = first game (>=1, free length); side 1 = second game (must equal `required`,
+ * and the left panel shows the A<->B pairing as it fills). Fills locs[]/sp[]. */
+static bool trade_pick_list(int side, const char* path, const BrEntry* e,
+                            TradeLoc locs[], uint16_t sp[], int* pcount, int required,
+                            const uint16_t* prevSp, int prevN) {
+  u32 sz = load_path(path);
+  Gen3SaveInfo info;
+  if (!sz || !gen3_parse(g_save, sz, &info) || !info.sb1_ok) {
+    show_msg("Cannot read save", base_name(path)); ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
+    return false;
+  }
+  int slot = info.slot;
+  gen3_read_saveblock1(g_save, slot, g_sb1);
+  TradeGame g = trade_detect_game(g_save, slot, g_sb1);
+  TradeLayout L;
+  if (!trade_layout(g, &L)) {
+    show_msg("Unknown game", base_name(path)); ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
+    return false;
+  }
+  bool poc[6];                                   /* party occupancy (decoded once) */
+  for (int i = 0; i < 6; i++)
+    poc[i] = pk_decode_mon(g_sb1 + L.party_off + i * 100, true, &g_party[i]) &&
+             g_party[i].species && !g_party[i].isEgg && !g_party[i].isBadEgg;
+
+  int container = -1, cur = 0;                    /* -1 = party, 0..13 = PC box */
+  *pcount = 0;
+  bool dirty = true;
+  const char* warn = NULL;
+
+  for (;;) {
+    int cells = (container < 0) ? 6 : G3_IN_BOX;
+    if (dirty) {
+      ui_clear();
+      char hdr[36];
+      if (container < 0) siprintf(hdr, "%s  PARTY", side == 0 ? "PICK 1" : "PICK 2");
+      else               siprintf(hdr, "%s  BOX %d", side == 0 ? "PICK 1" : "PICK 2", container + 1);
+      ui_text(2, 0, UI_TITLE, hdr);
+      { char cnt[12];
+        if (side == 0) siprintf(cnt, "%d", *pcount);
+        else           siprintf(cnt, "%d/%d", *pcount, required);
+        ui_text(202, 0, *pcount ? UI_OK : UI_DIM, cnt); }
+
+      /* left panel: side 0 = running list; side 1 = the A<->B pairing */
+      ui_panel(0, 12, 90, 132, UI_PANEL, UI_BORDER);
+      ui_text(4, 15, UI_TITLE, side == 0 ? "PICKED" : "A > B");
+      int prows = (side == 0) ? *pcount : prevN;
+      for (int i = 0; i < prows && i < TRADE_UI_MAX; i++) {
+        int y = 28 + i * 14;
+        if (side == 0) {
+          char ix[4]; siprintf(ix, "%d", i + 1); ui_text(3, y + 4, UI_DIM, ix);
+          draw_mon16(20, y, sp[i]);
+        } else {
+          draw_mon16(2, y, prevSp[i]);
+          ui_text(22, y + 4, UI_DIM, ">");
+          if (i < *pcount) draw_mon16(34, y, sp[i]);
+          else             ui_text(34, y + 4, UI_WARN, "?");
+        }
+      }
+
+      /* right grid: 6 cols (party = 1 row, box = 5 rows), picked cells badged */
+      for (int c = 0; c < cells; c++) {
+        int col = c % 6, row = c / 6, cx = 98 + col * 23, cy = 30 + row * 22;
+        const PkMon* m = (container < 0) ? &g_party[c] : &g_boxmons[c];
+        bool occ = (container < 0) ? poc[c] : (m->species && !m->isEgg && !m->isBadEgg);
+        if (c == cur) m3_frame(cx - 2, cy - 2, cx + 17, cy + 17, UI_TITLE);
+        if (!occ) continue;
+        draw_mon16(cx, cy, m->species);
+        TradeLoc q = tloc_of(container, c);
+        int at = tloc_find(locs, *pcount, &q);
+        if (at >= 0) { char b[4]; siprintf(b, "%d", at + 1);
+                       m3_frame(cx - 1, cy - 1, cx + 16, cy + 16, UI_OK);
+                       ui_text(cx, cy, UI_OK, b); }
+      }
+      ui_text(2, FOOT_Y, warn ? UI_WARN : UI_DIM, warn ? warn : "A add L/R box SEL st START");
+      dirty = false; warn = NULL;
+    }
+    vsync();
+    u16 mv  = key_repeat(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
+    u16 hit = key_hit(KEY_A | KEY_B | KEY_L | KEY_R | KEY_START | KEY_SELECT);
+    if (!mv && !hit) continue;
+    dirty = true;
+
+    if (hit & KEY_B) return false;
+    else if (hit & KEY_START) {
+      if (*pcount < 1) { warn = "Pick >=1 mon!"; continue; }
+      if (side == 1 && *pcount != required) { warn = "Match the count!"; continue; }
+      return true;
+    }
+    else if (hit & (KEY_L | KEY_R)) {
+      container = (hit & KEY_R) ? (container + 1 > 13 ? -1 : container + 1)
+                                : (container - 1 < -1 ? 13 : container - 1);
+      if (container >= 0) read_box_into(g_save, slot, container);
+      cur = 0;
+    }
+    else if (hit & KEY_SELECT) {
+      const PkMon* m = (container < 0) ? &g_party[cur] : &g_boxmons[cur];
+      bool occ = (container < 0) ? poc[cur] : (m->species && !m->isEgg && !m->isBadEgg);
+      if (occ) pls_inspect(m);
+    }
+    else if (hit & KEY_A) {
+      const PkMon* m = (container < 0) ? &g_party[cur] : &g_boxmons[cur];
+      bool occ = (container < 0) ? poc[cur] : (m->species && !m->isEgg && !m->isBadEgg);
+      TradeLoc q = tloc_of(container, cur);
+      int at = tloc_find(locs, *pcount, &q);
+      if (at >= 0) {                              /* remove -> compact the ordered list */
+        for (int i = at; i < *pcount - 1; i++) { locs[i] = locs[i + 1]; sp[i] = sp[i + 1]; }
+        (*pcount)--;
+      } else if (!occ)                       warn = "Empty slot";
+      else if (side == 1 && *pcount >= required) warn = "Have enough";
+      else if (*pcount >= TRADE_UI_MAX)          warn = "Max reached";
+      else { locs[*pcount] = q; sp[*pcount] = m->species; (*pcount)++; }
+    }
+    else {                                        /* d-pad move within the grid */
+      if (mv & KEY_LEFT)       { if (cur > 0) cur--; }
+      else if (mv & KEY_RIGHT) { if (cur < cells - 1) cur++; }
+      else if (mv & KEY_UP)    { if (cur >= 6) cur -= 6; }
+      else if (mv & KEY_DOWN)  { if (cur + 6 < cells) cur += 6; }
+    }
+  }
+}
+
+static bool trade_confirm_multi(const BrEntry* a, const BrEntry* b, const TradeResult tr[], int n) {
+  ui_clear();
+  ui_text(6, 2, UI_TITLE, "CONFIRM TRADE");
+  char line[40], na[10], nb[10];
+  siprintf(line, "%s <> %s  x%d", a->trainer, b->trainer, n);
+  { char t[36]; ui_truncate(t, line, 29); ui_text(6, 15, UI_DIM, t); }
+  int shown = n > TRADE_UI_MAX ? TRADE_UI_MAX : n;   /* n is always <= TRADE_UI_MAX */
+  for (int i = 0; i < shown; i++) {
+    ui_truncate(na, gen3_species_name(tr[i].givenA), 8);
+    ui_truncate(nb, gen3_species_name(tr[i].givenB), 8);
+    siprintf(line, "%d %-8s<>%-8s%s", i + 1, na, nb,
+             (tr[i].a_evolved || tr[i].b_evolved) ? " *evo" : "");
+    ui_text(6, 30 + i * 12, UI_TEXT, line);
+  }
+  ui_text(6, 30 + shown * 12 + 4, UI_DIM, "Genuine: friendship/dex/evo.");
+  ui_text(6, 142, UI_WARN, "A = trade (both)   B = cancel");
+  u16 c = wait_keys(KEY_A | KEY_B);
+  return (c & KEY_A) != 0;
+}
+
 static void run_trade_flow(void) {
   if (active_flashcart != EZ_FLASH_OMEGA) {
     show_msg("Trade is Omega-only", "EverDrive runs read-only.");
     ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
     return;
   }
-  char pathA[PATH_MAX], pathB[PATH_MAX];
-  static BrEntry eA, eB;
-  TradeLoc locA = {0,0,0,0}, locB = {0,0,0,0};
+  static char     pathA[PATH_MAX], pathB[PATH_MAX];
+  static BrEntry  eA, eB;
+  static TradeLoc locsA[TRADE_UI_MAX], locsB[TRADE_UI_MAX];
+  static uint16_t spA[TRADE_UI_MAX], spB[TRADE_UI_MAX];
+  int nA = 0, nB = 0;
   g_trade_mode = 1;
   bool ok = trade_browse_pick("TRADE: pick SAVE 1", NULL, pathA, &eA) &&
-            trade_pick_mon(pathA, &eA, &locA) &&
+            trade_pick_list(0, pathA, &eA, locsA, spA, &nA, 0, NULL, 0) &&
             trade_browse_pick("TRADE: pick SAVE 2", pathA, pathB, &eB) &&
-            trade_pick_mon(pathB, &eB, &locB);
+            trade_pick_list(1, pathB, &eB, locsB, spB, &nB, nA, spA, nA);
   g_trade_mode = 0;
   if (!ok) return;
   if (strcmp(pathA, pathB) == 0) {
     show_msg("Pick two DIFFERENT saves", NULL); ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
     return;
   }
-
-  {
-    char la[16], lb[16];
-    if (locA.kind == TLOC_BOX) siprintf(la, "box%d slot%d", locA.box + 1, locA.bslot + 1);
-    else                       siprintf(la, "party#%d", locA.pslot + 1);
-    if (locB.kind == TLOC_BOX) siprintf(lb, "box%d slot%d", locB.box + 1, locB.bslot + 1);
-    else                       siprintf(lb, "party#%d", locB.pslot + 1);
-    log_line("=== TRADE ===");
-    log_save_identity("TRADE SAVE1", pathA, trade_tag(&eA), &eA);
-    log_save_identity("TRADE SAVE2", pathB, trade_tag(&eB), &eB);
-    log_line("TRADE: SAVE1 gives from %s; SAVE2 gives from %s", la, lb);
-    log_flush_to_sd(LOG_PATH);
+  if (nA != nB || nA < 1) {   /* the picker forces equal counts; guard anyway */
+    show_msg("Counts must match", "Same number each side."); ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
+    return;
   }
+
+  log_line("=== TRADE (%d-for-%d) ===", nA, nA);
+  log_save_identity("TRADE SAVE1", pathA, trade_tag(&eA), &eA);
+  log_save_identity("TRADE SAVE2", pathB, trade_tag(&eB), &eB);
+  log_flush_to_sd(LOG_PATH);
 
   bool bak = config_get_make_backups();
   show_msg("Checking trade...", "(nothing written)");
-  log_line("=== TRADE dry-run: %s <-> %s ===", pathA, pathB);
-  TradeResult tr;
-  SfStatus st = sf_trade(pathA, &locA, pathB, &locB, false, bak, g_save, &tr);
+  static TradeResult tr[TRADE_UI_MAX];
+  SfStatus st = sf_trade_multi(pathA, locsA, pathB, locsB, nA, false, bak, g_save, tr);
   log_flush_to_sd(LOG_PATH);
   if (st != SF_OK) { result_screen("TRADE CHECK FAILED", UI_WARN, sf_status_str(st), "Nothing written."); return; }
 
-  if (!trade_confirm(&eA, &eB, &tr)) { play_jingle(SFX_CANCEL, 18); return; }
+  if (!trade_confirm_multi(&eA, &eB, tr, nA)) { play_jingle(SFX_CANCEL, 18); return; }
 
-  trade_animation(tr.givenA, tr.givenB);       /* before the write (ROM mapped) */
+  trade_animation(tr[0].givenA, tr[0].givenB);       /* representative flourish */
   show_msg("Trading (writing both)...", NULL);
-  log_line("=== TRADE commit (backup=%d) ===", (int)bak);
-  st = sf_trade(pathA, &locA, pathB, &locB, true, bak, g_save, &tr);   /* silent write */
-  log_line("trade commit: %s", st == SF_OK ? "OK" : sf_status_str(st));
+  st = sf_trade_multi(pathA, locsA, pathB, locsB, nA, true, bak, g_save, tr);
+  log_line("trade multi commit: %s", st == SF_OK ? "OK" : sf_status_str(st));
   log_flush_to_sd(LOG_PATH);
   if (st == SF_OK) {
-    trade_success_anim(tr.a_recv_final, tr.b_recv_final);   /* after the write */
-    result_screen("TRADE COMPLETE", UI_OK, bak ? "Both saves updated & backed up." : "Both saves updated (no .bak).",
-                  "Genuine: friendship/dex/evo.");
+    trade_success_anim(tr[0].a_recv_final, tr[0].b_recv_final);
+    char sub[40]; siprintf(sub, "%d-for-%d; both updated%s", nA, nA, bak ? " (.bak)" : "");
+    result_screen("TRADE COMPLETE", UI_OK, sub, "Genuine: friendship/dex/evo.");
   } else {
     result_screen("TRADE FAILED", UI_WARN, sf_status_str(st), bak ? "Backups kept." : "No backup made.");
   }
@@ -1485,84 +1764,243 @@ static void run_trade_flow(void) {
 
 /* ===================== main ============================================= */
 
-/* Settings: toggle animations / sound / quick-mix; persisted to /pokelinksim/settings.ini. */
-static void app_settings(void) {
-  int sel = 0;
-  bool dirty = true;
-  while (1) {
-    if (dirty) {
-      ui_clear();
-      ui_text(36, 12, UI_TITLE, "SETTINGS");
-      char l[40];
-      siprintf(l, "Animations  : %s", config_get_anim_enabled() ? "ON" : "OFF");
-      ui_text_sel(20, 40, 200, sel == 0, UI_TEXT, l);
-      siprintf(l, "Sound       : %s", config_get_sfx_enabled() ? "ON" : "OFF");
-      ui_text_sel(20, 54, 200, sel == 1, UI_TEXT, l);
-      siprintf(l, "Quick mix   : %s", config_get_quick_mode() ? "ON" : "OFF");
-      ui_text_sel(20, 68, 200, sel == 2, UI_TEXT, l);
-      siprintf(l, "Make backups: %s", config_get_make_backups() ? "ON" : "OFF");
-      ui_text_sel(20, 82, 200, sel == 3, config_get_make_backups() ? UI_TEXT : UI_WARN, l);
-      siprintf(l, "Show .bak   : %s", config_get_show_bak() ? "ON" : "OFF");
-      ui_text_sel(20, 96, 200, sel == 4, UI_TEXT, l);
-      ui_text(20, 120, UI_DIM, "A toggle   B save+back");
-      ui_text(20, 132, UI_DIM, sel == 3 && config_get_make_backups()
-                                 ? "(OFF = no .bak undo; faster)"
-                                 : "(hold R speeds animations)");
-      dirty = false;
-    }
-    vsync(); sfx_tick();
-    u16 mv  = key_repeat(KEY_UP | KEY_DOWN);
-    u16 hit = key_hit(KEY_A | KEY_B);
-    if (!mv && !hit) continue;
-    dirty = true;
-    if (hit & KEY_B) { config_save(CONFIG_PATH); return; }
-    else if (hit & KEY_A) {
-      if (sel == 0)      config_set_anim_enabled(!config_get_anim_enabled());
-      else if (sel == 1) { config_set_sfx_enabled(!config_get_sfx_enabled());
-                           if (config_get_sfx_enabled()) sfx_play(SFX_BLIP);
-                           else sfx_silence(); }            /* kill any sounding note now */
-      else if (sel == 2) { if (config_get_quick_mode()) config_set_quick_mode(false);   /* off freely */
-                           else if (quick_enable_confirm()) config_set_quick_mode(true); /* on: confirm */ }
-      else if (sel == 3) { if (config_get_make_backups()) { if (backup_off_confirm()) config_set_make_backups(false); }
-                           else config_set_make_backups(true); }   /* on freely */
-      else if (sel == 4) config_set_show_bak(!config_get_show_bak());
-    }
-    else if (mv & KEY_UP)   { sel = (sel + 4) % 5; }
-    else if (mv & KEY_DOWN) { sel = (sel + 1) % 5; }
+/* ===================== themed UI: shared chrome + menu ==================== *
+ * Redesign per design/spec/: app bar + hint bar, procedural 16px menu glyphs,
+ * per-style card selection, and the 3 main-menu layouts (List / D-Pad / 4-Box).
+ * Colour/chrome come from the active Palette+Style (ui.h); these helpers only
+ * lay out against the 240x160 grid. */
+
+/* filled disc (used by the Record-Mix glyph) */
+static void ui_disc(int cx, int cy, int r, u16 c) {
+  for (int dy = -r; dy <= r; dy++)
+    for (int dx = -r; dx <= r; dx++)
+      if (dx * dx + dy * dy <= r * r) m3_plot(cx + dx, cy + dy, c);
+}
+
+/* small 4px chevron arrow: dir 0 up / 1 down / 2 left / 3 right */
+static void ui_arrow(int cx, int cy, int dir, u16 c) {
+  for (int k = 0; k < 4; k++) switch (dir) {
+    case 0: m3_plot(cx - k, cy + k, c); m3_plot(cx + k, cy + k, c); break;
+    case 1: m3_plot(cx - k, cy - k, c); m3_plot(cx + k, cy - k, c); break;
+    case 2: m3_plot(cx + k, cy - k, c); m3_plot(cx + k, cy + k, c); break;
+    default:m3_plot(cx - k, cy - k, c); m3_plot(cx - k, cy + k, c); break;
   }
 }
 
-/* Top menu: a D-pad list confirmed with A (matches every other screen), with a
- * one-line subtitle per item so Mix vs the destructive Trade is never ambiguous. */
-static int app_menu(void) {
-  static const char* items[4] = { "Record Mix", "Trade Pokemon", "Settings",
-                                  "Exit to flashcart" };
-  static const char* subs[4]  = { "share secret-base teams",
-                                  "swap a party mon (perm.)",
-                                  "anim / sound / quick mix",
-                                  "reboot to EZ-Flash menu" };
+/* procedural glyph for menu item `idx`, drawn in a 16x16 box at (x,y) in colour c.
+ * Placeholder art (real 16px icons come in a later pass): 0 record disc, 1 trade
+ * arrows, 2 settings bars, 3 power. */
+static void menu_glyph(int idx, int x, int y, u16 c) {
+  switch (idx) {
+    case 0: ui_disc(x + 8, y + 8, 5, c); break;
+    case 1:
+      m3_line(x + 3, y + 5, x + 12, y + 5, c); m3_line(x + 12, y + 5, x + 9, y + 2, c);
+      m3_line(x + 12, y + 5, x + 9, y + 8, c);
+      m3_line(x + 4, y + 11, x + 13, y + 11, c); m3_line(x + 4, y + 11, x + 7, y + 8, c);
+      m3_line(x + 4, y + 11, x + 7, y + 14, c);
+      break;
+    case 2:
+      m3_line(x + 3, y + 4, x + 13, y + 4, c);
+      m3_line(x + 3, y + 8, x + 13, y + 8, c);
+      m3_line(x + 3, y + 12, x + 13, y + 12, c);
+      break;
+    default:
+      m3_frame(x + 3, y + 6, x + 13, y + 14, c);
+      m3_line(x + 8, y + 2, x + 8, y + 8, c);
+      break;
+  }
+}
+
+/* accent "key chip" (e.g. the A / B glyph in the hint bar) — style-independent */
+static void key_chip(int x, int y, const char* k) {
+  int w = (int)strlen(k) * 8 + 3;
+  m3_rect(x, y, x + w, y + 11, g_theme.accent);
+  ui_text(x + 2, y + 1, g_theme.bg, k);
+}
+
+/* top app bar (title left, dim tag right) + bottom hint bar (left/right labels) */
+static void ui_app_bar(const char* title, const char* tag) {
+  u16 tcol = (g_style == ST_TERMINAL || g_style == ST_LCD) ? g_theme.accent : g_theme.text;
+  ui_panel(0, 0, 240, 13, g_theme.panel2, g_theme.border);
+  ui_text(5, 3, tcol, title);
+  if (tag) ui_text(235 - (int)strlen(tag) * 8, 3, g_theme.dim, tag);
+}
+static void ui_hint_bar(const char* left, const char* right) {
+  ui_panel(0, 147, 240, 13, g_theme.panel2, g_theme.border);
+  if (left)  ui_text(6, 150, g_theme.dim, left);
+  if (right) ui_text(235 - (int)strlen(right) * 8, 150, g_theme.dim, right);
+}
+
+/* ink for a value/label drawn on top of a selected row bar (matches ui_text_sel) */
+static u16 sel_bar_ink(void) {
+  switch (g_style) {
+    case ST_TERMINAL: case ST_LCD: return g_theme.bg;
+    case ST_CARTRIDGE:             return g_theme.accent;
+    default:                       return g_theme.selText;
+  }
+}
+
+/* resolve the fill / text / glyph colours for a (possibly selected) menu card */
+static void card_colors(bool sel, u16* fill, u16* text, u16* glyph, u16* desc) {
+  if (!sel) { *fill = g_theme.panel; *text = g_theme.text; *glyph = g_theme.accent; *desc = g_theme.dim; return; }
+  switch (g_style) {
+    case ST_CARTRIDGE:             *fill = g_theme.gold;   *text = g_theme.bg; *glyph = g_theme.accent; *desc = g_theme.bg; break;
+    case ST_TERMINAL: case ST_LCD: *fill = g_theme.accent; *text = g_theme.bg; *glyph = g_theme.accent; *desc = g_theme.bg; break;
+    default:                       *fill = g_theme.sel;    *text = g_theme.text; *glyph = g_theme.bg;   *desc = g_theme.dim; break;
+  }
+}
+
+static void render_menu_list(int sel, const char* const* names, const char* const* descs) {
+  for (int i = 0; i < 4; i++) {
+    int y = 17 + i * 28; bool s = (i == sel);
+    u16 fill, tcol, gcol, dcol; card_colors(s, &fill, &tcol, &gcol, &dcol);
+    u16 boxfill = !s ? g_theme.panel2 : (g_style == ST_POCKET ? g_theme.accent : g_theme.bg);
+    ui_panel(5, y, 230, 26, fill, g_theme.line);
+    ui_panel(11, y + 5, 16, 16, boxfill, g_theme.line);
+    menu_glyph(i, 11, y + 5, gcol);
+    ui_text(33, y + 5, tcol, names[i]);
+    ui_text(33, y + 15, dcol, descs[i]);
+    if (s) { ui_text(224, y + 9, tcol, ">"); ui_cursor(5, y, 230, 26); }
+  }
+}
+
+static void render_menu_quad(int sel, const char* const* names, const char* const* qdesc) {
+  for (int i = 0; i < 4; i++) {
+    int col = i % 2, row = i / 2, cx = 9 + col * 116, cy = 20 + row * 54;
+    bool s = (i == sel);
+    u16 fill, tcol, gcol, dcol; card_colors(s, &fill, &tcol, &gcol, &dcol);
+    ui_panel(cx, cy, 110, 48, fill, g_theme.line);
+    menu_glyph(i, cx + 47, cy + 5, gcol);
+    ui_text(cx + (110 - (int)strlen(names[i]) * 8) / 2, cy + 26, tcol, names[i]);
+    ui_text(cx + (110 - (int)strlen(qdesc[i]) * 8) / 2, cy + 36, dcol, qdesc[i]);
+    if (s) ui_cursor(cx, cy, 110, 48);
+  }
+}
+
+static void render_menu_dpad(int sel, const char* const* names) {
+  static const int px[4] = { 14, 146, 80, 80 };
+  static const int py[4] = { 60, 60, 22, 104 };
+  static const int pw[4] = { 80, 80, 80, 80 };
+  static const int ph[4] = { 38, 38, 34, 34 };
+  for (int i = 0; i < 4; i++) {
+    bool s = (i == sel);
+    u16 fill, tcol, gcol, dcol; card_colors(s, &fill, &tcol, &gcol, &dcol);
+    ui_panel(px[i], py[i], pw[i], ph[i], fill, g_theme.line);
+    menu_glyph(i, px[i] + pw[i] / 2 - 8, py[i] + 4, gcol);
+    ui_text(px[i] + (pw[i] - (int)strlen(names[i]) * 8) / 2, py[i] + ph[i] - 11, tcol, names[i]);
+    if (s) ui_cursor(px[i], py[i], pw[i], ph[i]);
+  }
+  ui_panel(112, 72, 16, 16, g_theme.panel, g_theme.accent);   /* compass hub */
+  ui_arrow(120, 68, 0, g_theme.dim); ui_arrow(120, 92, 1, g_theme.dim);
+  ui_arrow(104, 80, 2, g_theme.dim); ui_arrow(136, 80, 3, g_theme.dim);
+}
+
+/* Settings: two new axes (Style/Palette) + Menu Layout + existing toggles.
+ * LEFT/RIGHT change a value, UP/DOWN move, B saves + returns. Persisted to
+ * /pokelinksim/settings.ini. Style & Palette apply live so you see them here. */
+static void app_settings(void) {
+  static const char* labels[10] = { "Style", "Palette", "Menu Layout", "Animations",
+                                    "Sound", "Backups", "Quick Mix", "Show .bak",
+                                    "1-Tap backup", "About" };
   int sel = 0; bool dirty = true;
   while (1) {
     if (dirty) {
       ui_clear();
-      ui_text(36, 10, UI_TITLE, "PokeLinkSim");
-      for (int i = 0; i < 4; i++) {
-        ui_text_sel(20, 34 + i * 24, 200, sel == i, UI_TEXT, items[i]);
-        ui_text(30, 34 + i * 24 + 10, UI_DIM, subs[i]);
+      char tag[40];
+      siprintf(tag, "%s/%s", ui_style_name(g_style), ui_palette_name(g_palette));
+      ui_app_bar("Settings", tag);
+      char val[48];
+      for (int i = 0; i < 10; i++) {
+        int y = 17 + i * 13; bool s = (i == sel);
+        switch (i) {
+          case 0: siprintf(val, "< %s >", ui_style_name(g_style)); break;
+          case 1: siprintf(val, "< %s >", ui_palette_name(g_palette)); break;
+          case 2: siprintf(val, "< %s >", ui_menu_layout_name((MenuLayout)config_get_menu_layout())); break;
+          case 3: siprintf(val, "< %s >", config_get_anim_enabled() ? "On" : "Off"); break;
+          case 4: siprintf(val, "< %s >", config_get_sfx_enabled() ? "On" : "Off"); break;
+          case 5: siprintf(val, "< %s >", config_get_make_backups() ? "On" : "Off"); break;
+          case 6: siprintf(val, "< %s >", config_get_quick_mode() ? "On" : "Off"); break;
+          case 7: siprintf(val, "< %s >", config_get_show_bak() ? "On" : "Off"); break;
+          case 8: siprintf(val, "< %s >", config_get_turbo_backup() ? "On" : "Off"); break;
+          default: siprintf(val, "v0.9"); break;
+        }
+        u16 link = (i == 5 && !config_get_make_backups()) ? g_theme.warn : g_theme.text;
+        ui_text_sel(6, y, 228, s, link, labels[i]);
+        ui_text(232 - (int)strlen(val) * 8, y, s ? sel_bar_ink() : g_theme.accent, val);
       }
-      ui_text(20, 134, UI_DIM,
-              active_flashcart == EZ_FLASH_OMEGA ? "Omega: read + write"
-                                                 : "EverDrive: read-only (no write)");
-      ui_text(20, 148, UI_DIM, "D-pad move   A select");
+      ui_hint_bar("<> change   A confirm", "B save+back");
+      ui_overlay();
       dirty = false;
     }
     vsync(); sfx_tick();
-    u16 mv  = key_repeat(KEY_UP | KEY_DOWN);
+    u16 mv  = key_repeat(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
+    u16 hit = key_hit(KEY_B);
+    if (!mv && !hit) continue;
+    dirty = true;
+    if (hit & KEY_B) { config_save(CONFIG_PATH); return; }
+    int d = (mv & KEY_RIGHT) ? 1 : (mv & KEY_LEFT) ? -1 : 0;
+    if (d) {
+      switch (sel) {
+        case 0: config_set_style((config_get_style() + d + ST_COUNT) % ST_COUNT);
+                ui_set_style((Style)config_get_style()); break;
+        case 1: config_set_theme((config_get_theme() + d + PAL_COUNT) % PAL_COUNT);
+                ui_set_palette((Palette)config_get_theme()); break;
+        case 2: config_set_menu_layout((config_get_menu_layout() + d + ML_COUNT) % ML_COUNT); break;
+        case 3: config_set_anim_enabled(!config_get_anim_enabled()); break;
+        case 4: config_set_sfx_enabled(!config_get_sfx_enabled());
+                if (config_get_sfx_enabled()) sfx_play(SFX_BLIP); else sfx_silence(); break;
+        case 5:
+          if (config_get_make_backups()) { if (backup_off_confirm()) config_set_make_backups(false); }
+          else config_set_make_backups(true);
+          break;
+        case 6:
+          if (config_get_quick_mode()) config_set_quick_mode(false);
+          else if (quick_enable_confirm()) config_set_quick_mode(true);
+          break;
+        case 7: config_set_show_bak(!config_get_show_bak()); break;
+        case 8: config_set_turbo_backup(!config_get_turbo_backup()); break;
+        default: break;
+      }
+    }
+    else if (mv & KEY_UP)   sel = (sel + 9) % 10;
+    else if (mv & KEY_DOWN) sel = (sel + 1) % 10;
+  }
+}
+
+/* Top menu: 4 items (Record Mix / Trade / Settings / EZ-Flash) in one of three
+ * persisted layouts (List / D-Pad / 4-Box), themed by the active Palette+Style.
+ * Returns 0 = mix, 1 = trade; Settings and EZ-Flash are handled in-loop. */
+static int app_menu(void) {
+  static const char* names[4] = { "Record Mix", "Trade", "Settings", "EZ-Flash" };
+  static const char* descs[4] = { "Merge secret-base teams", "1-for-1 Pokemon swap",
+                                  "Styles - palettes - options", "Return to flashcart menu" };
+  static const char* qdesc[4] = { "Merge teams", "Swap 1v1", "Themes", "To flashcart" };
+  MenuLayout ml = (MenuLayout)config_get_menu_layout();
+  static int sel = 0;   /* remembered across returns so D-Pad/4-Box reopen where you left off */
+  bool dirty = true;
+  while (1) {
+    if (dirty) {
+      ui_clear();
+      ui_app_bar("PokeLinkSim", active_flashcart == EZ_FLASH_OMEGA ? "Omega DE" : "EverDrive");
+      if      (ml == ML_LIST) render_menu_list(sel, names, descs);
+      else if (ml == ML_DPAD) render_menu_dpad(sel, names);
+      else                    render_menu_quad(sel, names, qdesc);
+      /* hint bar: A-chip "open" left, cart R/W status right */
+      ui_panel(0, 147, 240, 13, g_theme.panel2, g_theme.border);
+      key_chip(5, 149, "A");
+      ui_text(20, 150, g_theme.dim, "open");
+      const char* rw = (active_flashcart == EZ_FLASH_OMEGA) ? "read + write" : "read-only";
+      ui_text(235 - (int)strlen(rw) * 8, 150, g_theme.dim, rw);
+      ui_overlay();
+      dirty = false;
+    }
+    vsync(); sfx_tick();
+    u16 mv  = key_repeat(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
     u16 hit = key_hit(KEY_A);
     if (!mv && !hit) continue;
     dirty = true;
     if (hit & KEY_A) {
-      if (sel == 2) { app_settings(); continue; }
+      if (sel == 2) { app_settings(); ml = (MenuLayout)config_get_menu_layout(); continue; }
       if (sel == 3) {                            /* exit to the flashcart loader */
         show_msg("Rebooting...", "Returning to flashcart menu.");
         for (int i = 0; i < 30; i++) vsync();
@@ -1573,8 +2011,44 @@ static int app_menu(void) {
       }
       return sel;                       /* 0 = mix, 1 = trade */
     }
-    else if (mv & KEY_UP)   sel = (sel + 3) % 4;
-    else if (mv & KEY_DOWN) sel = (sel + 1) % 4;
+    /* navigation is layout-specific */
+    if (ml == ML_LIST) {
+      if      (mv & KEY_UP)   sel = (sel + 3) % 4;
+      else if (mv & KEY_DOWN) sel = (sel + 1) % 4;
+    } else if (ml == ML_QUAD) {
+      int row = sel / 2, col = sel % 2;
+      if (mv & KEY_UP)    row = 0;
+      if (mv & KEY_DOWN)  row = 1;
+      if (mv & KEY_LEFT)  col = 0;
+      if (mv & KEY_RIGHT) col = 1;
+      sel = row * 2 + col;
+    } else { /* ML_DPAD: a direction selects that item directly */
+      if      (mv & KEY_UP)    sel = 2;
+      else if (mv & KEY_DOWN)  sel = 3;
+      else if (mv & KEY_LEFT)  sel = 0;
+      else if (mv & KEY_RIGHT) sel = 1;
+    }
+  }
+}
+
+/* UI preview (emulator only): fake an Omega so the themed menu shows read+write,
+ * then loop the menu + settings so every Style/Palette/Layout can be exercised in
+ * mGBA. Record Mix / Trade need real SD, so they show a notice instead. */
+static void ui_preview_loop(void) {
+  active_flashcart = EZ_FLASH_OMEGA;
+  log_line("== UI PREVIEW MODE (running under mGBA; no flashcart/SD) ==");
+  while (1) {
+    int r = app_menu();          /* Settings + EZ-Flash are handled inside app_menu */
+    if (r == 0) {                /* Record Mix -> demo the record-mix animation */
+      mix_anim_play(3);
+      result_screen("MIX COMPLETE", UI_OK, "All saves updated & verified.",
+                    "(preview: no SD written)");
+    } else {                     /* Trade -> demo with real sprites (Charizard <-> Pikachu) */
+      trade_animation(6, 25);
+      trade_success_anim(25, 6);
+      result_screen("TRADE COMPLETE", UI_OK, "Both saves updated & verified.",
+                    "(preview: no SD written)");
+    }
   }
 }
 
@@ -1595,6 +2069,7 @@ static const char* flashcart_name(void) {
   }
 }
 
+#ifndef PLS_TURBO   /* ================= normal interactive PokeLinkSim app ================= */
 int main(void) {
   init_system();
   g_cwd[0] = '/'; g_cwd[1] = 0;
@@ -1603,7 +2078,13 @@ int main(void) {
   log_line("mGBA debug log: %s", log_under_mgba() ? "active" : "absent");
 
   show_msg("Detecting flashcart...", NULL);
-  if (!flashcartio_activate()) halt_msg("No flashcart detected!");
+  if (!flashcartio_activate()) {
+    /* No cart. Under mGBA this is expected (the SD path isn't emulated), so boot
+     * a UI PREVIEW to view the themed menu/settings in the emulator. On real
+     * hardware a genuine no-flashcart still halts -- never masks a HW fault. */
+    if (log_under_mgba()) ui_preview_loop();   /* never returns */
+    halt_msg("No flashcart detected!");
+  }
   log_line("flashcart: %s", flashcart_name());
 
   FATFS fs;
@@ -1631,6 +2112,8 @@ int main(void) {
 
   /* Reopen the folder we were last in (saves usually live in the same place). */
   config_load(CONFIG_PATH);
+  ui_set_palette((Palette)config_get_theme());   /* apply persisted look before any menu */
+  ui_set_style((Style)config_get_style());
   char last_dir[PATH_MAX];
   if (config_get_last_dir(last_dir, sizeof(last_dir)) &&
       last_dir[0] == '/' && dir_exists(last_dir)) {
@@ -1647,3 +2130,155 @@ int main(void) {
   }
   return 0;
 }
+
+#else   /* ==================== 1-Tap Turbo launcher (PLS_TURBO) ==================== *
+ * A second, menu-less ROM. It boots, replays the EXACT last mix -- the same saves
+ * with each save's remembered Pokemon -- hands-free, then reboots to the flashcart.
+ * All configuration (which saves, which mons, backup on/off) is done in the normal
+ * PokeLinkSim app; this just executes it fast. Writes are rename-aside; when the
+ * "1-Tap backup" setting is On it first writes a single rolling <save>.bak
+ * (overwritten each run). Built via `make turbo` into PokeLinkSim-Turbo.gba. */
+
+static u32 lm_atou(const char* s) { u32 n = 0; while (*s >= '0' && *s <= '9') n = n * 10 + (u32)(*s++ - '0'); return n; }
+
+/* single rolling backup: overwrite <path>.bak with the current save bytes */
+static bool backup_rolling(const char* path) {
+  u32 sz = load_path(path);
+  if (!sz) return false;
+  char bpath[PATH_MAX];
+  siprintf(bpath, "%s.bak", path);
+  FIL f;
+  if (f_open(&f, bpath, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return false;
+  UINT bw = 0; FRESULT r = f_write(&f, g_save, sz, &bw); f_close(&f);
+  return r == FR_OK && bw == sz;
+}
+
+/* Parse /pokelinksim/lastmix.txt back into paths/vers/ents. Returns count (0 = none).
+ * Line format: "ver|game|tidpub|tidsec|trainer|path" (path last so it may hold '/'). */
+static int read_lastmix(char paths[][PATH_MAX], Gen3Version vers[], BrEntry ents[], int maxn) {
+  FIL f;
+  if (f_open(&f, LASTMIX_PATH, FA_READ) != FR_OK) return 0;
+  static char EWRAM_BSS buf[(PATH_MAX + 48) * MIX_MAX_SAVES + 24];
+  UINT br = 0;
+  FRESULT r = f_read(&f, buf, sizeof(buf) - 1, &br);
+  f_close(&f);
+  if (r != FR_OK || br == 0) return 0;
+  buf[br] = 0;
+
+  int got = 0;
+  char* p = buf;
+  while (*p && got < maxn) {
+    char* line = p;
+    while (*p && *p != '\n' && *p != '\r') p++;
+    if (*p) { *p = 0; p++; }
+    while (*p == '\n' || *p == '\r') p++;
+    if (line[0] == 'n' && line[1] == '=') continue;   /* the count line -- ignored */
+    char* fld[6]; int nf = 0;
+    fld[nf++] = line;
+    for (char* q = line; *q && nf < 6; q++) if (*q == '|') { *q = 0; fld[nf++] = q + 1; }
+    if (nf < 6) continue;
+    memset(&ents[got], 0, sizeof(ents[got]));
+    vers[got]            = (Gen3Version)lm_atou(fld[0]);
+    ents[got].ver        = vers[got];
+    ents[got].game       = (u8)lm_atou(fld[1]);
+    ents[got].tid_public = (u16)lm_atou(fld[2]);
+    ents[got].tid_secret = (u16)lm_atou(fld[3]);
+    copy_trunc(ents[got].trainer, fld[4], (int)sizeof(ents[got].trainer));
+    copy_trunc(paths[got], fld[5], PATH_MAX);
+    got++;
+  }
+  return got;
+}
+
+/* reboot to the loader; only returns if the cart can't reboot -> halt with a note */
+static void turbo_exit(void) {
+  flashcartio_reboot();
+  halt_msg("Reboot unsupported (power-cycle).");
+}
+
+int main(void) {
+  init_system();
+  log_init();
+  log_line("=== 1-TAP TURBO MIX ===");
+
+  show_msg("1-Tap Mix", "detecting flashcart...");
+  if (!flashcartio_activate()) {
+    if (log_under_mgba()) {                        /* emulator: nothing to write */
+      show_msg("1-Tap Mix", "Needs a flashcart + SD card.");
+      ui_text(6, 120, UI_DIM, "(emulator - nothing to do)");
+      while (1) vsync();
+    }
+    halt_msg("No flashcart detected!");
+  }
+  FATFS fs;
+  if (f_mount(&fs, "", 1) != FR_OK) halt_msg("SD mount failed!");
+  f_mkdir(APP_DIR);
+  config_load(CONFIG_PATH);
+  ui_set_palette((Palette)config_get_theme());     /* match the main app's look */
+  ui_set_style((Style)config_get_style());
+  tp_init(PREFS_PATH);
+
+  if (active_flashcart != EZ_FLASH_OMEGA) {         /* writes -> Omega-only (rule #4) */
+    show_msg("1-Tap Mix is Omega-only", "EverDrive is read-only.");
+    ui_text(6, 120, UI_DIM, "B = exit"); wait_keys(KEY_B);
+    turbo_exit();
+  }
+
+  static char        paths[MIX_MAX_SAVES][PATH_MAX];
+  static Gen3Version vers[MIX_MAX_SAVES];
+  static BrEntry     ents[MIX_MAX_SAVES];
+  int n = read_lastmix(paths, vers, ents, MIX_MAX_SAVES);
+  if (n < 2) {
+    show_msg("No saved mix yet", "Do a Record Mix in PokeLinkSim,");
+    ui_text(6, 100, UI_TEXT, "then this replays it in 1 tap.");
+    ui_text(6, 120, UI_DIM, "B = exit"); wait_keys(KEY_B);
+    turbo_exit();
+  }
+
+  bool bak = config_get_turbo_backup();
+  log_line("1-Tap: %d saves, backup=%d", n, (int)bak);
+
+  /* Resolve each save's remembered team into an explicit choice (same path the
+   * quick-mix picker pre-fill uses: setup_save restores party + PC picks by PID). */
+  show_msg("1-Tap Mix", "preparing saved teams...");
+  static SbPartyChoice ch[MIX_MAX_SAVES];
+  const SbPartyChoice* ovrs[MIX_MAX_SAVES];
+  static uint8_t omits[MIX_MAX_SAVES];
+  for (int i = 0; i < n; i++) {
+    if (!setup_save(0, &ents[i], paths[i], vers[i])) {    /* shows its own error screen */
+      result_screen("1-TAP ABORTED", UI_WARN, "A save could not be prepared.", "Nothing written.");
+      turbo_exit();
+    }
+    build_choice(0, &ch[i]); ovrs[i] = &ch[i]; omits[i] = 0;
+    log_line("1-Tap SAVE%d: %d mon(s)", i + 1, (int)ch[i].count);
+  }
+
+  if (bak) {                                         /* single rolling .bak per save */
+    show_msg("1-Tap Mix", "(rolling backup .bak)");
+    for (int i = 0; i < n; i++) backup_rolling(paths[i]);
+  }
+
+  const char* cpaths[MIX_MAX_SAVES];
+  for (int i = 0; i < n; i++) cpaths[i] = paths[i];
+  show_msg("1-Tap Mix", "writing saves...");
+  SfStatus cst = sf_mix_multi(cpaths, vers, omits, ovrs, n, true /*commit*/,
+                              false /*rolling .bak handled above*/, g_save, NULL);
+  log_line("1-Tap mix: %s", cst == SF_OK ? "OK" : sf_status_str(cst));
+  log_flush_to_sd(LOG_PATH);
+
+  if (cst == SF_OK) {
+    ui_clear();
+    ui_text(6, 60, UI_OK,   "1-TAP MIX COMPLETE");
+    ui_text(6, 78, UI_TEXT, "Rebooting to flashcart...");
+    sfx_play(SFX_SUCCESS);
+    for (int i = 0; i < 90; i++) { vsync(); sfx_tick(); }
+    sfx_silence();
+  } else {
+    result_screen("1-TAP MIX FAILED", UI_DANGER, sf_status_str(cst),
+                  bak ? "Rolling .bak kept." : "No backup made.");
+  }
+  turbo_exit();
+  return 0;
+}
+
+#endif  /* PLS_TURBO */

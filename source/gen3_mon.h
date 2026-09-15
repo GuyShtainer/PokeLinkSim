@@ -74,4 +74,12 @@ void pk_set_friendship(uint8_t* rec, uint8_t value);
 void pk_evolve(uint8_t* rec, uint16_t new_species, bool consume_item);
 bool pk_checksum_ok(const uint8_t* rec);   /* secure-block checksum still valid? */
 
+/* Real-game EvolutionRenameMon (pokeemerald src/pokemon.c): after pk_evolve, rename
+ * the plaintext nickname (rec+0x08, 10 bytes, Gen-3 charset, 0xFF-terminated) to the
+ * NEW species name IFF the mon is English (language byte rec[0x12]==2) AND its
+ * nickname still equals the OLD species name (i.e. it was never custom-nicknamed).
+ * A custom nickname is preserved. No re-encryption — the nickname is plaintext,
+ * outside the 48-byte secure block. */
+void pk_evolution_rename(uint8_t* rec, uint16_t old_species, uint16_t new_species);
+
 #endif /* GEN3_MON_H */

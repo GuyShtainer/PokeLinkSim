@@ -100,6 +100,7 @@ CFLAGS := -mcpu=arm7tdmi -mtune=arm7tdmi -O2 -DFLASHCARTIO_ED_ENABLE=1 -DFLASHCA
 CFLAGS += -Wall
 CFLAGS += $(INCLUDE)
 CFLAGS += -ffast-math -fno-strict-aliasing
+CFLAGS += $(EXTRA_DEFS)          # extra -D / -Wno flags (the `turbo` target sets these)
 
 CXXFLAGS := $(CFLAGS) -fno-rtti -fno-exceptions
 
@@ -181,7 +182,16 @@ $(OUTPUT).elf : $(OFILES)
 
 endif
 
-.PHONY: clean rebuild
+.PHONY: clean rebuild turbo turbo-rebuild
 rebuild: clean $(BUILD)
+
+# --- 1-Tap Turbo launcher: a second, menu-less ROM (source/main.c under -DPLS_TURBO)
+#     built into build_turbo/ so it never collides with the normal build. -----------
+TURBO_VARS := PROJ=PokeLinkSim-Turbo TITLE=PLSTURBO BUILD=build_turbo \
+              EXTRA_DEFS="-DPLS_TURBO -Wno-unused-function -Wno-unused-variable -Wno-unused-const-variable"
+turbo:
+	@$(MAKE) $(TURBO_VARS)
+turbo-rebuild:
+	@$(MAKE) $(TURBO_VARS) rebuild
 
 # EOF

@@ -635,3 +635,91 @@ SfStatus sf_trade(const char* pathA, const TradeLoc* locA,
   log_line("trade: COMMIT OK - both saves updated");
   return SF_OK;
 }
+
+/* Multi-mon generalization of trade_one_side_loc: read `path` ONCE, splice each of
+ * the `n` foreign mons into its loc (applying genuine receive effects + recomputing
+ * checksums per placement -- they compound correctly since each call recomputes over
+ * the live image), validate the whole image, and (if do_commit) back up + write once.
+ * Extraction of the giveable mons happens in sf_trade_multi BEFORE any placement, so
+ * a slot that both gives and receives is handled from its original contents. */
+static SfStatus trade_side_multi_loc(const char* path, const TradeLoc locs[], int n,
+                                     const uint8_t foreign[][100], const bool has_tail[],
+                                     bool do_commit, bool make_backup, uint8_t* work,
+                                     uint16_t recv_final[], bool recv_evo[]) {
+  uint32_t size = 0;
+  SfStatus st = sf_read_full(path, work, G3_SAVE_FILE_SIZE, &size);
+  if (st != SF_OK) return st;
+  Gen3SaveInfo info;
+  if (!gen3_parse(work, size, &info) || !info.sb1_ok) return SF_ERR_PARSE;
+  int slot = info.slot;
+  if (gen3_read_saveblock1(work, slot, s_sb1) != G3_SAVEBLOCK1_BYTES) return SF_ERR_LAYOUT;
+  TradeGame g = trade_detect_game(work, slot, s_sb1);
+  if (g == TG_UNKNOWN) return SF_ERR_LAYOUT;
+  for (int i = 0; i < n; i++) {
+    if (!trade_sections_safe_loc(work, slot, &locs[i])) return SF_ERR_LAYOUT;   /* zero-pad precond */
+    if (!trade_receive_at(work, slot, g, &locs[i], foreign[i], has_tail[i],
+                          recv_final ? &recv_final[i] : NULL, recv_evo ? &recv_evo[i] : NULL))
+      return SF_ERR_LAYOUT;
+  }
+  /* Corruption guard after ALL placements. The two checks are complementary and
+   * BOTH are needed: gen3_verify_full_checksums covers the "full" sections {1,2,3,
+   * 5..12} but deliberately skips the partial sections 0, 4, 13 -- those are edited
+   * by every receive (dex/SB2 sec0, seen2 sec4) or by a box landing in sec13, and are
+   * re-validated by trade_sections_safe_loc per loc. Don't drop either guard. */
+  if (!gen3_verify_full_checksums(work, slot, NULL)) return SF_ERR_VERIFY;
+  for (int i = 0; i < n; i++)
+    if (!trade_sections_safe_loc(work, slot, &locs[i])) return SF_ERR_VERIFY;
+  if (do_commit) {
+    char bak[SF_PATH_MAX];
+    if (make_backup) {
+      st = sf_backup(path, bak, sizeof(bak));
+      if (st != SF_OK) { log_line("trade: backup failed for %s", path); return st; }
+    }
+    st = sf_write_verified(path, work, size);
+    if (st != SF_OK) { log_line("trade: write failed for %s (%s)", path, sf_status_str(st)); return st; }
+    log_line("trade: COMMIT OK -> %s (%d mons, %s)", path, n, make_backup ? bak : "no backup");
+  }
+  return SF_OK;
+}
+
+SfStatus sf_trade_multi(const char* pathA, const TradeLoc locsA[],
+                        const char* pathB, const TradeLoc locsB[], int n,
+                        bool commit, bool make_backup, uint8_t* work, TradeResult out[]) {
+  if (n < 1 || n > SF_MAX_TRADE) return SF_ERR_LAYOUT;
+  static uint8_t EWRAM_BSS coresA[SF_MAX_TRADE][100], coresB[SF_MAX_TRADE][100];
+  static bool tailsA[SF_MAX_TRADE], tailsB[SF_MAX_TRADE];
+  static uint16_t aF[SF_MAX_TRADE], bF[SF_MAX_TRADE];
+  static bool     aE[SF_MAX_TRADE], bE[SF_MAX_TRADE];
+  SfStatus st;
+
+  /* Extract EVERY giveable mon from BOTH saves first (from un-touched inputs). */
+  for (int i = 0; i < n; i++) {
+    TradeGame g; uint16_t sp;
+    st = trade_extract_loc(pathA, &locsA[i], work, coresA[i], &tailsA[i], &g, &sp);
+    if (st != SF_OK) { log_line("trade multi: extract A[%d] failed (%s)", i, sf_status_str(st)); return st; }
+    if (out) { out[i].gameA = g; out[i].givenA = sp; }
+    st = trade_extract_loc(pathB, &locsB[i], work, coresB[i], &tailsB[i], &g, &sp);
+    if (st != SF_OK) { log_line("trade multi: extract B[%d] failed (%s)", i, sf_status_str(st)); return st; }
+    if (out) { out[i].gameB = g; out[i].givenB = sp; }
+  }
+  log_line("=== TRADE MULTI %s <-> %s : %d pairs (%s) ===", pathA, pathB, n, commit ? "commit" : "dry-run");
+
+  /* Dry-run BOTH sides (A receives B's mons at locsA; B receives A's at locsB). */
+  st = trade_side_multi_loc(pathA, locsA, n, coresB, tailsB, false, make_backup, work, aF, aE);
+  if (st != SF_OK) { log_line("trade multi: dry-run A failed (%s)", sf_status_str(st)); return st; }
+  st = trade_side_multi_loc(pathB, locsB, n, coresA, tailsA, false, make_backup, work, bF, bE);
+  if (st != SF_OK) { log_line("trade multi: dry-run B failed (%s)", sf_status_str(st)); return st; }
+  if (out) for (int i = 0; i < n; i++) {
+    out[i].a_recv_final = aF[i]; out[i].b_recv_final = bF[i];
+    out[i].a_evolved = aE[i];    out[i].b_evolved = bE[i];
+  }
+  if (!commit) return SF_OK;
+
+  /* Commit BOTH (each backed up first unless make_backup is off; verified write). */
+  st = trade_side_multi_loc(pathA, locsA, n, coresB, tailsB, true, make_backup, work, aF, aE);
+  if (st != SF_OK) return st;
+  st = trade_side_multi_loc(pathB, locsB, n, coresA, tailsA, true, make_backup, work, bF, bE);
+  if (st != SF_OK) { log_line("trade multi: B write failed AFTER A committed (A has .bak)"); return st; }
+  log_line("trade multi: COMMIT OK - both saves updated (%d pairs)", n);
+  return SF_OK;
+}

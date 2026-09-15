@@ -1,5 +1,6 @@
 #include "gen3_mon.h"
 #include "gen3_save.h"   /* gen3_decode_char (pure) */
+#include "gen3_names.h"  /* gen3_species_name (for the evolution rename) */
 #include <string.h>
 
 /* --- little-endian readers (saves are LE) --- */
@@ -232,4 +233,48 @@ bool pk_checksum_ok(const uint8_t* rec) {
   uint16_t sum = 0;
   for (int h = 0; h < 24; h++) sum = (uint16_t)(sum + rd16(dec + h * 2));
   return sum == rd16(rec + 0x1C);
+}
+
+/* ---- nickname rename on evolution (EvolutionRenameMon) --------------------- *
+ * The nickname is plaintext at rec+0x08 (10 bytes, Gen-3 charset, 0xFF-terminated).
+ * An un-nicknamed mon's nickname IS its (uppercase) species name; on evolution the
+ * game renames it to the new species name, but only for a same-language mon that
+ * wasn't given a custom nickname. */
+#define GEN3_LANGUAGE_ENGLISH 2   /* GAME_LANGUAGE on US ROMs; foreign mons aren't auto-renamed */
+
+/* Inverse of gen3_decode_char, for the characters that appear in species names. */
+static uint8_t gen3_encode_char(char c) {
+  if (c == ' ') return 0x00;
+  if (c >= '0' && c <= '9') return (uint8_t)(0xA1 + (c - '0'));
+  if (c >= 'A' && c <= 'Z') return (uint8_t)(0xBB + (c - 'A'));
+  if (c >= 'a' && c <= 'z') return (uint8_t)(0xD5 + (c - 'a'));
+  switch (c) {
+    case '!': return 0xAB; case '?': return 0xAC; case '.': return 0xAD;
+    case '-': return 0xAE; case '\'': return 0xB3; case ',': return 0xBA;
+    default:  return 0x00;
+  }
+}
+/* Encode a species' (uppercase) display name into a 10-byte Gen-3 nickname (0xFF-pad). */
+static void encode_species_nick(uint16_t sp, uint8_t out[10]) {
+  const char* n = gen3_species_name(sp);
+  int i = 0;
+  for (; i < 10 && n[i]; i++) out[i] = gen3_encode_char(n[i]);
+  for (; i < 10; i++) out[i] = 0xFF;
+}
+
+void pk_evolution_rename(uint8_t* rec, uint16_t old_species, uint16_t new_species) {
+  if (rec[0x12] != GEN3_LANGUAGE_ENGLISH) return;    /* only same-language mons rename */
+  uint8_t oldn[10];
+  encode_species_nick(old_species, oldn);
+  const uint8_t* nick = rec + 0x08;
+  for (int i = 0; i < 10; i++) {                     /* nickname == old species name? */
+    if (oldn[i] == 0xFF || nick[i] == 0xFF) {        /* reached a terminator */
+      if (oldn[i] != nick[i]) return;                /* different length -> custom nickname */
+      break;                                         /* both end here -> equal */
+    }
+    if (oldn[i] != nick[i]) return;                  /* a char differs -> custom nickname */
+  }
+  uint8_t newn[10];                                  /* not nicknamed -> rename to new species */
+  encode_species_nick(new_species, newn);
+  memcpy(rec + 0x08, newn, 10);
 }

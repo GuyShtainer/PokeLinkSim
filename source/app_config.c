@@ -23,11 +23,22 @@ static int            s_anim = 1;   /* trade/mix animations on by default */
 static int            s_sfx  = 1;   /* sound effects on by default        */
 static int            s_backup   = 1;   /* make a .bak before each write (safe default) */
 static int            s_show_bak = 0;   /* hide .bak files in the browser by default     */
+static int            s_theme    = 0;   /* palette index      (0 = Sapphire, default)    */
+static int            s_style    = 0;   /* chrome style index (0 = Pocket OS, default)   */
+static int            s_menu     = 0;   /* main-menu layout   (0 = List, default)        */
+static int            s_turbo_bak = 1;  /* 1-Tap launcher rolling backup (safe default)  */
 
 static void store_dir(const char* dir) {
   int i = 0;
   if (dir) for (; dir[i] && i < CFG_DIR_MAX - 1; i++) s_last_dir[i] = dir[i];
   s_last_dir[i] = 0;
+}
+
+static int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+static int cfg_atoi(const char* v) {      /* tiny unsigned parse (values are 0..N) */
+  int n = 0;
+  while (*v >= '0' && *v <= '9') { n = n * 10 + (*v - '0'); v++; }
+  return n;
 }
 
 void config_set_last_dir(const char* dir) { store_dir(dir); }
@@ -42,6 +53,14 @@ bool config_get_make_backups(void)    { return s_backup != 0; }
 void config_set_make_backups(bool on) { s_backup = on ? 1 : 0; }
 bool config_get_show_bak(void)        { return s_show_bak != 0; }
 void config_set_show_bak(bool on)     { s_show_bak = on ? 1 : 0; }
+int  config_get_theme(void)           { return s_theme; }
+void config_set_theme(int idx)        { s_theme = clampi(idx, 0, 6); }   /* PAL_COUNT-1 */
+int  config_get_style(void)           { return s_style; }
+void config_set_style(int idx)        { s_style = clampi(idx, 0, 3); }   /* ST_COUNT-1  */
+int  config_get_menu_layout(void)     { return s_menu; }
+void config_set_menu_layout(int idx)  { s_menu = clampi(idx, 0, 2); }    /* ML_COUNT-1  */
+bool config_get_turbo_backup(void)    { return s_turbo_bak != 0; }
+void config_set_turbo_backup(bool on) { s_turbo_bak = on ? 1 : 0; }
 
 bool config_get_last_dir(char* out, int cap) {
   if (!out || cap <= 0) return false;
@@ -60,6 +79,8 @@ void config_load(const char* ini_path) {
   s_sfx  = 1;
   s_backup   = 1;
   s_show_bak = 0;
+  s_theme = 0; s_style = 0; s_menu = 0;
+  s_turbo_bak = 1;
   FIL f;
   if (f_open(&f, ini_path, FA_READ) != FR_OK) return;     /* no file yet: defaults */
   static char CFG_EWRAM buf[512];
@@ -78,6 +99,10 @@ void config_load(const char* ini_path) {
   static const char K_SFX[]   = "sfx=";
   static const char K_BAK[]   = "backup=";
   static const char K_SHOWB[] = "show_bak=";
+  static const char K_THEME[] = "theme=";
+  static const char K_STYLE[] = "style=";
+  static const char K_MENU[]  = "menu_layout=";
+  static const char K_TBAK[]  = "turbo_backup=";
   char* p = buf;
   while (*p) {
     char* line = p;
@@ -115,14 +140,33 @@ void config_load(const char* ini_path) {
       char* v = s + (sizeof(K_SHOWB) - 1);
       while (*v == ' ' || *v == '\t') v++;
       s_show_bak = (*v == '1') ? 1 : 0;
+    } else if (strncmp(s, K_THEME, sizeof(K_THEME) - 1) == 0) {
+      char* v = s + (sizeof(K_THEME) - 1);
+      while (*v == ' ' || *v == '\t') v++;
+      config_set_theme(cfg_atoi(v));
+    } else if (strncmp(s, K_STYLE, sizeof(K_STYLE) - 1) == 0) {
+      char* v = s + (sizeof(K_STYLE) - 1);
+      while (*v == ' ' || *v == '\t') v++;
+      config_set_style(cfg_atoi(v));
+    } else if (strncmp(s, K_MENU, sizeof(K_MENU) - 1) == 0) {
+      char* v = s + (sizeof(K_MENU) - 1);
+      while (*v == ' ' || *v == '\t') v++;
+      config_set_menu_layout(cfg_atoi(v));
+    } else if (strncmp(s, K_TBAK, sizeof(K_TBAK) - 1) == 0) {
+      char* v = s + (sizeof(K_TBAK) - 1);
+      while (*v == ' ' || *v == '\t') v++;
+      s_turbo_bak = (*v == '0') ? 0 : 1;
     }
   }
 }
 
 bool config_save(const char* ini_path) {
-  static char CFG_EWRAM out[CFG_DIR_MAX + 128];
-  int n = siprintf(out, "[pokelinksim]\nlast_dir=%s\nquick_mode=%d\nanim=%d\nsfx=%d\nbackup=%d\nshow_bak=%d\n",
-                   s_last_dir, s_quick_mode, s_anim, s_sfx, s_backup, s_show_bak);
+  static char CFG_EWRAM out[CFG_DIR_MAX + 160];
+  int n = siprintf(out,
+                   "[pokelinksim]\nlast_dir=%s\nquick_mode=%d\nanim=%d\nsfx=%d\nbackup=%d\n"
+                   "show_bak=%d\ntheme=%d\nstyle=%d\nmenu_layout=%d\nturbo_backup=%d\n",
+                   s_last_dir, s_quick_mode, s_anim, s_sfx, s_backup,
+                   s_show_bak, s_theme, s_style, s_menu, s_turbo_bak);
   if (n <= 0) return false;
   FIL f;
   if (f_open(&f, ini_path, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return false;

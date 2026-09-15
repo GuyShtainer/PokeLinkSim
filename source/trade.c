@@ -56,11 +56,11 @@ uint16_t trade_evolution(uint16_t species, uint16_t held_item, bool* consume_ite
 
 uint8_t species_base_friendship(uint16_t species) {
   (void)species;
-  /* Gen-3 base friendship is 70 (STANDARD_FRIENDSHIP) for the vast majority of
-   * species, and a trade resets to the species base. NOTE: a minority (some
-   * legendaries/others) have a different base in gSpeciesInfo, but that exact
-   * per-species table isn't in the local decomp data — they reset to 70 too.
-   * Refine here if the friendship column is added to gen_data.py/data_tables. */
+  /* A Gen-3 TRADE resets a received non-egg mon's friendship to a HARDCODED 70 for
+   * EVERY species (pokeemerald src/trade.c TradeMons: `friendship = 70`) — it does
+   * NOT consult the species' base friendship. Keep this a constant 70; do NOT add a
+   * per-species base table (that would DIVERGE from the games). Eggs are never received
+   * (trade_read_core rejects them), so the real game's !IS_EGG guard is moot here. */
   return 70;
 }
 
@@ -151,6 +151,7 @@ bool trade_sections_safe(const uint8_t* save, int slot) {
 #define PC_BOX_MON_OFF(box, bslot) \
   (0x0004u + ((uint32_t)(box) * G3_IN_BOX + (uint32_t)(bslot)) * 80u)
 
+static uint16_t rd16(const uint8_t* p) { return (uint16_t)(p[0] | ((uint16_t)p[1] << 8)); }
 static void wr16(uint8_t* p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 static void wr32(uint8_t* p, uint32_t v) {
   p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
@@ -200,29 +201,63 @@ static void build_party_from_core(const uint8_t* core80, uint8_t out100[100]) {
   wr16(out100 + 0x62, p.stats[PK_SPD]);
 }
 
-/* The save-wide genuine effects: receiver Pokedex seen (3 copies) + caught (1) for
- * `final_species`, and the trade game-stat bump (cap 999; Emerald/FRLG store it
- * XOR'd with the SaveBlock2 key, R/S plaintext). Does NOT recompute checksums — the
- * caller recomputes every touched section after placing the mon. */
+/* CalculateMonStats on evolution (pokeemerald src/pokemon.c): a party record's stats
+ * tail must be recomputed for the NEW species. `rec` already holds the evolved 80-byte
+ * core in [0..79] and the PRE-evolution battle-stats tail in [0x54..0x62]. Recompute
+ * maxHP + the 5 stats from the evolved species and adjust current HP by the max-HP
+ * delta (a fainted mon stays fainted); level is re-derived from EXP (unchanged), and
+ * status/mail are preserved. Only for a party destination whose source carried a tail. */
+static void recompute_party_tail_on_evolve(uint8_t* rec) {
+  uint16_t old_max = rd16(rec + 0x58);
+  uint16_t old_cur = rd16(rec + 0x56);
+  PkMon np;
+  if (!pk_decode_mon(rec, false, &np)) return;   /* decode the evolved core as a box mon */
+  pk_resolve(&np);                                /* new-species level + 6 stats            */
+  uint16_t new_max = np.stats[PK_HP];
+  uint16_t new_cur;
+  if (old_cur == 0 && old_max == 0)  new_cur = new_max;                              /* fresh   */
+  else if (old_cur != 0)             new_cur = (uint16_t)(old_cur + new_max - old_max); /* +delta (no clamp, per decomp) */
+  else                               new_cur = 0;                                    /* fainted */
+  rec[0x54] = np.level;                           /* level unchanged (re-derived from EXP)  */
+  wr16(rec + 0x56, new_cur);
+  wr16(rec + 0x58, new_max);
+  wr16(rec + 0x5A, np.stats[PK_ATK]);
+  wr16(rec + 0x5C, np.stats[PK_DEF]);
+  wr16(rec + 0x5E, np.stats[PK_SPE]);
+  wr16(rec + 0x60, np.stats[PK_SPA]);
+  wr16(rec + 0x62, np.stats[PK_SPD]);
+}
+
+/* Set the receiver Pokedex seen (3 copies) + caught (1) bits for one species. */
+static void set_dex_species(uint8_t* save, int slot, const TradeLayout* L, uint16_t species) {
+  uint16_t nat = pk_national_no(species);
+  if (!nat) return;
+  uint16_t i0 = (uint16_t)(nat - 1);
+  set_bit(sb2_ptr(save, slot, SB2_DEX_OWNED_OFF), i0);
+  set_bit(sb2_ptr(save, slot, SB2_DEX_SEEN_OFF),  i0);
+  set_bit(sb1_ptr(save, slot, L->seen1_off), i0);
+  set_bit(sb1_ptr(save, slot, L->seen2_off), i0);
+}
+
+/* The save-wide genuine effects. Pokedex: the real game registers the RECEIVED species
+ * seen+caught on receipt (UpdatePokedexForReceivedMon), and — if it trade-evolves — the
+ * evolution scene registers the EVOLVED species too, so BOTH end up flagged. Trade
+ * game-stat: +1 capped at 0xFFFFFF (IncrementGameStat); R/S plaintext, Emerald/FRLG
+ * XOR'd with the SaveBlock2 key. Does NOT recompute checksums — the caller does that
+ * for every touched section after placing the mon. */
 static void apply_received_save_effects(uint8_t* save, int slot, TradeGame g,
-                                        uint16_t final_species) {
+                                        uint16_t received_species, uint16_t final_species) {
   TradeLayout L;
   if (!trade_layout(g, &L)) return;
-  uint16_t nat = pk_national_no(final_species);
-  if (nat) {
-    uint16_t i0 = (uint16_t)(nat - 1);
-    set_bit(sb2_ptr(save, slot, SB2_DEX_OWNED_OFF), i0);
-    set_bit(sb2_ptr(save, slot, SB2_DEX_SEEN_OFF),  i0);
-    set_bit(sb1_ptr(save, slot, L.seen1_off), i0);
-    set_bit(sb1_ptr(save, slot, L.seen2_off), i0);
-  }
+  set_dex_species(save, slot, &L, received_species);
+  if (final_species != received_species) set_dex_species(save, slot, &L, final_species);
   uint32_t key = trade_encryption_key(save, slot, g);
   uint8_t* gs = sb1_ptr(save, slot, (uint32_t)(L.gamestats_off + GAME_STAT_TRADES * 4));
   if (gs) {
     uint32_t v = ((uint32_t)gs[0] | ((uint32_t)gs[1] << 8) |
-                  ((uint32_t)gs[2] << 16) | ((uint32_t)gs[3] << 24)) ^ key;   /* decrypt */
-    if (v < 999) v++;
-    v ^= key;                                                                 /* re-encrypt */
+                  ((uint32_t)gs[2] << 16) | ((uint32_t)gs[3] << 24)) ^ key;   /* decrypt      */
+    if (v < 0xFFFFFFu) v++;                                                    /* cap 0xFFFFFF  */
+    v ^= key;                                                                 /* re-encrypt    */
     gs[0] = (uint8_t)v; gs[1] = (uint8_t)(v >> 8); gs[2] = (uint8_t)(v >> 16); gs[3] = (uint8_t)(v >> 24);
   }
 }
@@ -239,16 +274,22 @@ bool trade_apply_received(uint8_t* save, int slot, TradeGame g, int pslot,
   PkMon p;
   if (!pk_decode_mon(rec, true, &p)) return false;   /* empty/bad slot */
 
-  /* friendship -> species base */
+  /* friendship -> 70 (hardcoded on trade) */
   pk_set_friendship(rec, species_base_friendship(p.species));
 
-  /* trade evolution (re-decode to see the post-friendship state isn't needed; use p) */
+  /* trade evolution: change species, rename to the new species (EvolutionRenameMon),
+   * and recompute the battle-stats tail (CalculateMonStats). */
   bool consume = false, evolved = false;
   uint16_t evo = trade_evolution(p.species, p.heldItem, &consume);
   uint16_t final_species = p.species;
-  if (evo) { pk_evolve(rec, evo, consume); final_species = evo; evolved = true; }
+  if (evo) {
+    pk_evolve(rec, evo, consume);
+    pk_evolution_rename(rec, p.species, evo);
+    recompute_party_tail_on_evolve(rec);
+    final_species = evo; evolved = true;
+  }
 
-  apply_received_save_effects(save, slot, g, final_species);
+  apply_received_save_effects(save, slot, g, p.species, final_species);
 
   /* recompute every touched section: 0 (dex SB2), 1 (party + seen1), 2 (gameStats),
    * 4 (seen2). party_off/seen1 are in section 1; gameStats in 2; seen2 in 4. */
@@ -336,7 +377,11 @@ bool trade_receive_at(uint8_t* save, int slot, TradeGame g, const TradeLoc* loc,
   bool consume = false, evolved = false;
   uint16_t final_species = p.species;
   uint16_t evo = trade_evolution(p.species, p.heldItem, &consume);
-  if (evo) { pk_evolve(core, evo, consume); final_species = evo; evolved = true; }
+  if (evo) {
+    pk_evolve(core, evo, consume);
+    pk_evolution_rename(core, p.species, evo);   /* rename to the new species (EvolutionRenameMon) */
+    final_species = evo; evolved = true;
+  }
 
   if (loc->kind == TLOC_PARTY) {
     if (loc->pslot >= 6) return false;
@@ -344,13 +389,15 @@ bool trade_receive_at(uint8_t* save, int slot, TradeGame g, const TradeLoc* loc,
     if (!rec) return false;
     if (foreign_has_tail) {
       /* Party source: keep its verbatim battle-stats tail (byte-identical to the
-       * validated party<->party path), with the post-friendship/evo core spliced in
-       * (friendship/evo only touch the first 80 bytes). */
+       * validated party<->party path), with the post-friendship/evo/rename core spliced
+       * in (those only touch the first 80 bytes)... */
       memcpy(rec, foreign, TRADE_MON_SIZE);
       memcpy(rec, core, 80);
+      /* ...except an EVOLVED mon must recompute its stats for the new species. */
+      if (evolved) recompute_party_tail_on_evolve(rec);
     } else {
       uint8_t built[TRADE_MON_SIZE];
-      build_party_from_core(core, built);   /* box source -> computed tail */
+      build_party_from_core(core, built);   /* box source -> computed tail (already evolved) */
       memcpy(rec, built, TRADE_MON_SIZE);
     }
   } else {
@@ -359,7 +406,7 @@ bool trade_receive_at(uint8_t* save, int slot, TradeGame g, const TradeLoc* loc,
       return false;   /* write the 80-byte core into the box slot */
   }
 
-  apply_received_save_effects(save, slot, g, final_species);
+  apply_received_save_effects(save, slot, g, p.species, final_species);
 
   /* recompute every touched section: dex SB2 (0), seen1 (1), gameStats (2),
    * seen2 (4) are always touched; a box destination also rewrote its PC section(s). */

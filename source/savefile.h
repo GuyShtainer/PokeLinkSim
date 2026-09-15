@@ -119,4 +119,19 @@ SfStatus sf_trade(const char* pathA, const TradeLoc* locA,
                   const char* pathB, const TradeLoc* locB,
                   bool commit, bool make_backup, uint8_t* work, TradeResult* out);
 
+/* Max mons per side in one multi-trade (kept realistic; the picker preview fits it). */
+#define SF_MAX_TRADE 12
+
+/* N-for-N genuine trade: swaps locsA[i] of A with locsB[i] of B, PAIR BY PAIR in the
+ * given order (a real head-to-head trade). Both saves are read once, all n pairs are
+ * spliced + the whole image validated, then each save is written ONCE. `commit==false`
+ * is a dry run (validate both spliced images, nothing written). Each received mon gets
+ * the same genuine effects as sf_trade (friendship reset, trade evolution, receiver
+ * Pokedex seen+caught, +1 trade counter each). Each endpoint may be a party OR PC-box
+ * slot; the received mon lands in the slot its owner gave from. `out` (optional, n
+ * entries) reports each pair. Omega-only at the call site; `work` is the 128 KiB buffer. */
+SfStatus sf_trade_multi(const char* pathA, const TradeLoc locsA[],
+                        const char* pathB, const TradeLoc locsB[], int n,
+                        bool commit, bool make_backup, uint8_t* work, TradeResult out[]);
+
 #endif /* SAVEFILE_H */

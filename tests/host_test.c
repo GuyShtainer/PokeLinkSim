@@ -452,7 +452,7 @@ static void test_trade_apply(void) {
     assert(after.friendship == 70);
     assert(after.species == final);
     uint32_t stat_after = RD_STAT();
-    assert(stat_after == (stat_before < 999 ? stat_before + 1 : 999));
+    assert(stat_after == (stat_before < 0xFFFFFFu ? stat_before + 1 : 0xFFFFFFu));  /* IncrementGameStat cap */
     #undef RD_STAT
     uint16_t nat = pk_national_no(final); assert(nat);
     uint16_t i0 = (uint16_t)(nat - 1);
@@ -566,6 +566,161 @@ static void test_trade_box(void) {
   printf("  box1/slot19 (straddles sec5/6) write+read OK sp%u; box->party tail==pk_resolve Lv%u\n",
          fin, ap.level);
   printf("TRADE BOX TESTS PASSED\n");
+}
+
+/* Multi-mon (N-for-N) trade per-side: placing SEVERAL received mons into one save
+ * (as sf_trade_multi's per-side loop does) must leave the whole image checksum-valid
+ * and land every mon -- validates that repeated trade_receive_at on the SAME sections
+ * (the party record + the shared gameStats/Pokedex) compound correctly. */
+static void test_trade_multi(void) {
+  static uint8_t buf[G3_SAVE_FILE_SIZE];
+  static uint8_t sb1[G3_SAVEBLOCK1_BYTES];
+  static uint8_t give[100], scratch[100];
+  const char* path = "fixtures/POKEMON_EMER_BPEE00.sav";
+  FILE* f = fopen(path, "rb");
+  if (!f) { printf("  (multi fixture absent; multi-trade skipped)\n"); return; }
+  size_t n = fread(buf, 1, sizeof(buf), f); fclose(f);
+  Gen3SaveInfo info; assert(gen3_parse(buf, (uint32_t)n, &info) && info.sb1_ok);
+  int slot = info.slot;
+  assert(gen3_read_saveblock1(buf, slot, sb1) == G3_SAVEBLOCK1_BYTES);
+  TradeGame g = trade_detect_game(buf, slot, sb1); TradeLayout L; assert(trade_layout(g, &L));
+  memcpy(give, sb1 + L.party_off, 100);           /* a self-contained mon to receive */
+
+  /* receive the mon into TWO party slots in sequence -- both touch the SAME party
+   * section AND the shared gameStats/Pokedex sections (the compounding risk). */
+  TradeLoc p1 = { TLOC_PARTY, 1, 0, 0 }, p2 = { TLOC_PARTY, 2, 0, 0 };
+  uint16_t f1, f2; bool e1, e2;
+  assert(trade_sections_safe_loc(buf, slot, &p1));
+  assert(trade_receive_at(buf, slot, g, &p1, give, true, &f1, &e1));
+  assert(trade_sections_safe_loc(buf, slot, &p2));
+  assert(trade_receive_at(buf, slot, g, &p2, give, true, &f2, &e2));
+
+  /* after BOTH placements the whole image is still fully valid (the corruption guard) */
+  assert(gen3_verify_full_checksums(buf, slot, NULL) && trade_sections_safe(buf, slot));
+
+  /* both slots hold the received mon, friendship reset */
+  assert(gen3_read_saveblock1(buf, slot, sb1) == G3_SAVEBLOCK1_BYTES);
+  PkMon m1, m2;
+  assert(pk_decode_mon(sb1 + L.party_off + 1 * 100, true, &m1));
+  assert(pk_decode_mon(sb1 + L.party_off + 2 * 100, true, &m2));
+  assert(m1.species == f1 && m1.friendship == 70);
+  assert(m2.species == f2 && m2.friendship == 70);
+
+  printf("  2 mons received into one Emerald save (slots 1,2): both land sp%u/%u, save valid\n", f1, f2);
+
+  /* --- box destinations + a straddling slot, in ONE multi-placement --- */
+  f = fopen(path, "rb"); assert(f); n = fread(buf, 1, sizeof(buf), f); fclose(f);
+  assert(gen3_parse(buf, (uint32_t)n, &info) && info.sb1_ok); slot = info.slot;
+  assert(gen3_read_saveblock1(buf, slot, sb1) == G3_SAVEBLOCK1_BYTES);
+  memcpy(give, sb1 + L.party_off, 100);            /* a party-source mon to hand over */
+  /* party slot 0 + box1/slot19 (offset 3924 -> straddles PC sections 5/6) + box1/slot5 */
+  TradeLoc locs3[3] = { { TLOC_PARTY, 0, 0, 0 }, { TLOC_BOX, 0, 1, 19 }, { TLOC_BOX, 0, 1, 5 } };
+  uint16_t lf = 0; bool le;
+  for (int i = 0; i < 3; i++) {
+    assert(trade_sections_safe_loc(buf, slot, &locs3[i]));
+    assert(trade_receive_at(buf, slot, g, &locs3[i], give, true, &lf, &le));  /* box dest ignores the tail */
+  }
+  assert(gen3_verify_full_checksums(buf, slot, NULL));       /* corruption guard, all 3 placements */
+  for (int i = 0; i < 3; i++) assert(trade_sections_safe_loc(buf, slot, &locs3[i]));
+  /* both box mons read back (incl. the one straddling sections 5/6) */
+  uint16_t rsp; bool rtail;
+  assert(trade_read_core(buf, slot, g, &locs3[1], scratch, &rtail, &rsp) && rsp == lf && !rtail);
+  assert(trade_read_core(buf, slot, g, &locs3[2], scratch, &rtail, &rsp) && rsp == lf && !rtail);
+  printf("  3 mons into one save (party0 + box1/20-straddle + box1/6): all land sp%u, save valid\n", lf);
+  printf("TRADE MULTI TESTS PASSED\n");
+}
+
+/* Independent ASCII(uppercase/digit)->Gen-3 nickname encoder for test setup. */
+static void t_encode_nick(const char* s, uint8_t out[10]) {
+  int i = 0;
+  for (; i < 10 && s[i]; i++) {
+    char c = s[i];
+    if (c >= 'A' && c <= 'Z')      out[i] = (uint8_t)(0xBB + (c - 'A'));
+    else if (c >= '0' && c <= '9') out[i] = (uint8_t)(0xA1 + (c - '0'));
+    else                           out[i] = 0x00;
+  }
+  for (; i < 10; i++) out[i] = 0xFF;
+}
+/* Pointer to a SaveBlock1 logical offset inside the physical save (mirrors trade.c). */
+static uint8_t* t_sb1_ptr(uint8_t* buf, int slot, uint32_t off) {
+  int sec = (int)(off / G3_SECTOR_DATA_SIZE);
+  uint32_t within = off % G3_SECTOR_DATA_SIZE;
+  int s = gen3_find_section(buf, slot, G3_SID_SAVEBLOCK1_START + sec);
+  return buf + (uint32_t)slot * G3_SLOT_BYTES + (uint32_t)s * G3_SECTOR_SIZE + within;
+}
+
+/* EMPIRICAL 1-to-1 check for trade EVOLUTION (the user-reported bug + its siblings):
+ * trade a non-nicknamed English Kadabra and assert the real-game effects — species
+ * evolves to Alakazam, the NICKNAME renames to ALAKAZAM, the party STATS recompute for
+ * the new species, friendship=70, BOTH Kadabra and Alakazam land in the Pokedex, and the
+ * trade counter bumps. Then trade a CUSTOM-nicknamed Kadabra and assert the nickname is
+ * PRESERVED. (Kadabra internal id = national 64; Alakazam = 65; identity for <=251.) */
+static void test_trade_evolve_rename(void) {
+  static uint8_t buf[G3_SAVE_FILE_SIZE];
+  static uint8_t sb1[G3_SAVEBLOCK1_BYTES];
+  const char* path = "fixtures/POKEMON_EMER_BPEE00.sav";
+  FILE* f = fopen(path, "rb");
+  if (!f) { printf("  (evolve-rename fixture absent)\n"); return; }
+  size_t n = fread(buf, 1, sizeof(buf), f); fclose(f);
+  Gen3SaveInfo info; assert(gen3_parse(buf, (uint32_t)n, &info) && info.sb1_ok);
+  int slot = info.slot;
+  assert(gen3_read_saveblock1(buf, slot, sb1) == G3_SAVEBLOCK1_BYTES);
+  TradeGame g = trade_detect_game(buf, slot, sb1); TradeLayout L; assert(trade_layout(g, &L));
+
+  /* --- CASE 1: default-named Kadabra -> must rename to ALAKAZAM --- */
+  uint8_t mon[100], nick[10];
+  memcpy(mon, sb1 + L.party_off, 100);
+  pk_evolve(mon, 64, false);                 /* set species -> Kadabra (internal 64) */
+  t_encode_nick("KADABRA", nick);            /* the DEFAULT nickname of an un-nicknamed Kadabra */
+  memcpy(mon + 0x08, nick, 10);
+  mon[0x12] = 2;                             /* language = English (else no auto-rename) */
+  assert(trade_place_mon(buf, slot, g, 0, mon));
+
+  /* clear the Kadabra(64)+Alakazam(65) dex SEEN bits so we prove the code sets BOTH */
+  uint8_t* seen = t_sb1_ptr(buf, slot, L.seen1_off);
+  seen[63 >> 3] &= (uint8_t)~(1u << (63 & 7));   /* national 64 -> index 63 */
+  seen[64 >> 3] &= (uint8_t)~(1u << (64 & 7));   /* national 65 -> index 64 */
+
+  assert(gen3_read_saveblock1(buf, slot, sb1) == G3_SAVEBLOCK1_BYTES);
+  uint32_t key = trade_encryption_key(buf, slot, g);
+  #define RDSTAT() ((((uint32_t)sb1[L.gamestats_off+21*4]) | ((uint32_t)sb1[L.gamestats_off+21*4+1]<<8) | \
+                     ((uint32_t)sb1[L.gamestats_off+21*4+2]<<16) | ((uint32_t)sb1[L.gamestats_off+21*4+3]<<24)) ^ key)
+  uint32_t stat_before = RDSTAT();
+
+  uint16_t final; bool evolved;
+  assert(trade_apply_received(buf, slot, g, 0, &final, &evolved));
+  assert(evolved && final == 65);                                  /* -> Alakazam */
+  assert(gen3_verify_full_checksums(buf, slot, NULL) && trade_sections_safe(buf, slot));
+
+  assert(gen3_read_saveblock1(buf, slot, sb1) == G3_SAVEBLOCK1_BYTES);
+  PkMon a; assert(pk_decode_mon(sb1 + L.party_off, true, &a));
+  assert(a.species == 65);                                         /* evolved            */
+  assert(strcmp(a.nickname, "ALAKAZAM") == 0);                     /* RENAMED (the bug)  */
+  assert(a.friendship == 70);                                      /* trade friendship   */
+  PkMon box; assert(pk_decode_mon(sb1 + L.party_off, false, &box)); pk_resolve(&box);
+  for (int s = 0; s < 6; s++) assert(a.stats[s] == box.stats[s]);  /* stats = new species */
+  uint8_t* seen2 = t_sb1_ptr(buf, slot, L.seen1_off);
+  assert(seen2[63 >> 3] & (1u << (63 & 7)));                       /* Kadabra registered  */
+  assert(seen2[64 >> 3] & (1u << (64 & 7)));                       /* Alakazam registered */
+  assert(RDSTAT() == stat_before + 1);                            /* +1 trade counter    */
+
+  /* --- CASE 2: CUSTOM-nicknamed Kadabra -> nickname must be PRESERVED --- */
+  memcpy(mon, sb1 + L.party_off, 100);       /* (slot 0 now holds the Alakazam; reuse it) */
+  pk_evolve(mon, 64, false);                 /* back to Kadabra */
+  t_encode_nick("REX", nick);                /* a custom nickname */
+  memcpy(mon + 0x08, nick, 10);
+  mon[0x12] = 2;
+  assert(trade_place_mon(buf, slot, g, 0, mon));
+  uint16_t final2; bool evolved2;
+  assert(trade_apply_received(buf, slot, g, 0, &final2, &evolved2));
+  assert(evolved2 && final2 == 65);
+  assert(gen3_read_saveblock1(buf, slot, sb1) == G3_SAVEBLOCK1_BYTES);
+  PkMon c; assert(pk_decode_mon(sb1 + L.party_off, true, &c));
+  assert(c.species == 65 && strcmp(c.nickname, "REX") == 0);       /* custom name kept    */
+  #undef RDSTAT
+
+  printf("  Kadabra->Alakazam: species+NICKNAME+stats+dex(both)+counter updated; custom nick preserved\n");
+  printf("TRADE EVOLVE-RENAME TESTS PASSED\n");
 }
 
 static void test_party(void) {
@@ -973,6 +1128,8 @@ int main(void) {
   test_trade_apply();
   test_trade_swap();
   test_trade_box();
+  test_trade_multi();
+  test_trade_evolve_rename();
 
   printf("ALL HOST ASSERTS PASSED\n");
   return 0;
