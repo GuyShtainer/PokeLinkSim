@@ -182,7 +182,7 @@ $(OUTPUT).elf : $(OFILES)
 
 endif
 
-.PHONY: clean rebuild turbo turbo-rebuild
+.PHONY: $(BUILD) all clean rebuild turbo turbo-rebuild
 rebuild: clean $(BUILD)
 
 # --- 1-Tap Turbo launcher: a second, menu-less ROM (source/main.c under -DPLS_TURBO)
