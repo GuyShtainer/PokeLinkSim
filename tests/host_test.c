@@ -12,6 +12,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "gen3_save.h"
@@ -21,6 +22,92 @@
 #include "gen3_box.h"
 #include "trade.h"
 #include "data_tables.h"
+#include "../lib/ezflashomega/ezfo_fp.h"
+
+/* ===================== EZ-Flash page fingerprint (ezfo_fp.h) =============
+ * The SAME code io_ezfo.c walks to find "our" NOR/PSRAM page, run here over heap
+ * images so a bug in the fingerprint math is caught on the PC, not on a cart. See
+ * ../lib/ezflashomega/ezfo_fp.h and PokeDNA's tests/host_fpwalk_test.c (source of
+ * this section). This file's own convention is plain assert(), so failures abort
+ * immediately rather than accumulating a fail count. */
+static uint32_t fp_xs;
+static uint8_t* fp_image(size_t n, uint32_t seed) {
+  uint8_t* b = malloc(n);
+  assert(b);
+  fp_xs = seed;
+  for (size_t i = 0; i < n; i++) { fp_xs ^= fp_xs << 13; fp_xs ^= fp_xs >> 17; fp_xs ^= fp_xs << 5; b[i] = (uint8_t)fp_xs; }
+  return b;
+}
+
+static void fp_check_image(size_t size) {
+  uint8_t* img  = fp_image(size, 1u);
+  uint8_t* copy = malloc(size);
+  assert(copy);
+  unsigned long lo = (unsigned long)img, hi = lo + size;
+  uint32_t fp[EZFO_FP_WINS];
+  unsigned long hi_touched = 0;
+  int caught = 0, total = 0;
+
+  ezfo_fp_walk(fp, 1, lo, hi);
+  assert(ezfo_fp_walk(fp, 0, lo, hi) == 1);   /* self-compare must MATCH */
+
+  for (int i = 0; i < EZFO_FP_WINS; i++) {
+    unsigned long w = ezfo_fp_window(i, lo, hi);
+    assert(w >= lo && w + EZFO_FP_BYTES <= hi);
+    assert((w & 3ul) == 0);
+    if (w + EZFO_FP_BYTES > hi_touched) hi_touched = w + EZFO_FP_BYTES;
+    for (int b = 0; b < EZFO_FP_BYTES; b++) {
+      size_t off = (size_t)(w - lo) + (size_t)b;
+      img[off] ^= 0x01;
+      total++;
+      if (!ezfo_fp_walk(fp, 0, lo, hi)) caught++;
+      img[off] ^= 0x01;
+    }
+  }
+  assert(total == EZFO_FP_WINS * EZFO_FP_BYTES);
+  assert(caught == total);                    /* every sampled byte is load-bearing */
+  assert(hi_touched - lo == size);            /* last window reaches the image end */
+  assert(ezfo_fp_walk(fp, 0, lo, hi) == 1);   /* image intact after the flips */
+
+  for (int j = 0; j < 10; j++) {
+    size_t k = size / 10 * (size_t)j;
+    memcpy(copy, img, size);
+    memset(copy + k, 0xFF, size - k);
+    assert(ezfo_fp_walk(fp, 0, (unsigned long)copy, (unsigned long)copy + size) == 0);
+  }
+  memcpy(copy, img, size);
+  memset(copy + size - EZFO_FP_BYTES, 0xFF, EZFO_FP_BYTES);
+  assert(ezfo_fp_walk(fp, 0, (unsigned long)copy, (unsigned long)copy + size) == 0);
+
+  free(copy);
+  copy = fp_image(size, 2u);
+  assert(ezfo_fp_walk(fp, 0, (unsigned long)copy, (unsigned long)copy + size) == 0);
+  memcpy(copy, img, 0xC0);
+  assert(ezfo_fp_walk(fp, 0, (unsigned long)copy, (unsigned long)copy + size) == 0);
+  free(copy);
+  free(img);
+}
+
+static void test_fpwalk(void) {
+  fp_check_image(186324);
+  fp_check_image(2 * 1024 * 1024);
+
+  size_t size = 2000;
+  uint8_t* img = fp_image(size, 3u);
+  unsigned long lo = (unsigned long)img, hi = lo + size;
+  uint32_t fp[EZFO_FP_WINS];
+  for (int i = 0; i < EZFO_FP_WINS; i++)
+    assert(ezfo_fp_window(i, lo, hi) == lo);
+  ezfo_fp_walk(fp, 1, lo, hi);
+  assert(ezfo_fp_walk(fp, 0, lo, hi) == 1);
+  img[0] ^= 0x80;
+  assert(ezfo_fp_walk(fp, 0, lo, hi) == 0);
+  img[0] ^= 0x80;
+  img[1000] ^= 0x80;
+  assert(ezfo_fp_walk(fp, 0, lo, hi) == 1);   /* byte 1000 is NOT sampled (documented gap) */
+  img[1000] ^= 0x80;
+  free(img);
+}
 
 /* ===================== record-mix merge tests ============================ */
 
@@ -1119,6 +1206,7 @@ int main(void) {
   assert(info.sections_found == 14);
   assert(info.sb1_ok == true);
 
+  test_fpwalk();
   test_merge();
   test_party();
   test_mon_edits();
