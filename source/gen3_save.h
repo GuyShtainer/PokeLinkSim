@@ -132,7 +132,14 @@ typedef struct {
 
 /* ---- read-side ---------------------------------------------------------- */
 
-bool     gen3_parse(const uint8_t* save, uint32_t size, Gen3SaveInfo* out);
+/* `sb1_scratch` (>= G3_SAVEBLOCK1_BYTES) receives the reassembled SaveBlock1 and is
+ * clobbered. NULL skips the SaveBlock1 pass (sb1_ok stays false). Device callers pass
+ * an EWRAM buffer: a local of this size does not fit the IWRAM stack. */
+bool     gen3_parse_into(const uint8_t* save, uint32_t size, Gen3SaveInfo* out,
+                         uint8_t* sb1_scratch);
+#ifndef __arm__
+bool     gen3_parse(const uint8_t* save, uint32_t size, Gen3SaveInfo* out);  /* host only */
+#endif
 
 /* Identify a MIXABLE game from a reassembled SaveBlock1: returns G3_VER_EMERALD
  * or G3_VER_RS only if a valid (all-sane, non-empty) secret-base array exists at

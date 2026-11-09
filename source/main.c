@@ -249,7 +249,7 @@ static void halt_msg(const char* msg) {
 
 static bool fill_save_preview(BrEntry* e, const char* fname, u32 sz) {
   Gen3SaveInfo info;
-  if (sz < (u32)G3_SLOT_BYTES || !gen3_parse(g_save, sz, &info) || !info.sb1_ok)
+  if (sz < (u32)G3_SLOT_BYTES || !gen3_parse_into(g_save, sz, &info, g_sb1) || !info.sb1_ok)
     return false;
   if (gen3_read_saveblock1(g_save, info.slot, g_sb1) != G3_SAVEBLOCK1_BYTES)
     return false;
@@ -733,7 +733,7 @@ static void render_team_side(int s, int bx, const char* owner, int fcell) {
 static bool setup_save(int s, const BrEntry* e, const char* path, Gen3Version ver) {
   u32 sz = load_path(path);
   Gen3SaveInfo info;
-  if (!sz || !gen3_parse(g_save, sz, &info) || !info.sb1_ok) {
+  if (!sz || !gen3_parse_into(g_save, sz, &info, g_sb1) || !info.sb1_ok) {
     show_msg("Cannot read save", base_name(path));
     ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
     return false;
@@ -1453,7 +1453,7 @@ static bool trade_browse_pick(const char* title, const char* exclude, char* out_
 static bool __attribute__((unused)) trade_pick_mon(const char* path, const BrEntry* e, TradeLoc* out_loc) {   /* superseded by trade_pick_list */
   u32 sz = load_path(path);
   Gen3SaveInfo info;
-  if (!sz || !gen3_parse(g_save, sz, &info) || !info.sb1_ok) {
+  if (!sz || !gen3_parse_into(g_save, sz, &info, g_sb1) || !info.sb1_ok) {
     show_msg("Cannot read save", base_name(path)); ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
     return false;
   }
@@ -1573,7 +1573,7 @@ static bool trade_pick_list(int side, const char* path, const BrEntry* e,
                             const uint16_t* prevSp, int prevN) {
   u32 sz = load_path(path);
   Gen3SaveInfo info;
-  if (!sz || !gen3_parse(g_save, sz, &info) || !info.sb1_ok) {
+  if (!sz || !gen3_parse_into(g_save, sz, &info, g_sb1) || !info.sb1_ok) {
     show_msg("Cannot read save", base_name(path)); ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
     return false;
   }
