@@ -1,5 +1,6 @@
 /*
- * Weak fallbacks for the box-view OBJ art (mon-icon OAM tiles + the hand cursor).
+ * Weak fallbacks for the box-view OBJ art (mon-icon OAM tiles; the hand cursor's weak
+ * symbols are declared in box_oam.c, which falls back to the original arrow).
  *
  * The real, ripped-art versions are GENERATED locally and GIT-IGNORED:
  *   - source/mon_icons_oam.c + mon_icons_oam_data.s (-> mon_icon_oam_* tiles/pal)
@@ -13,7 +14,6 @@
  * Matches PokeDNA's "art ships only in the Release ROM, source stays clean" model.
  */
 #include "mon_icons_oam.h"
-#include "hand_oam.h"
 
 __attribute__((weak)) const uint16_t mon_icon_oam_pal[MON_ICON_OAM_BANKS * MON_ICON_OAM_PALLEN] = { 0 };
 
@@ -28,6 +28,3 @@ __attribute__((weak)) int mon_icon_oam_for_form_frame(uint16_t species, uint8_t 
                                                       const uint8_t** tiles, int* bank) {
   (void)species; (void)form; (void)frame; (void)tiles; (void)bank; return 0;
 }
-
-__attribute__((weak)) const uint8_t  hand_oam_cursor_tiles[HAND_OAM_TILES * HAND_OAM_TILE_BYTES] = { 0 };
-__attribute__((weak)) const uint16_t hand_oam_pal[16] = { 0 };

@@ -19,6 +19,9 @@
  * 16 tiles = 480 (ids 512..991) + the cursor hand = 16 tiles (ids 992..1007).
  */
 
+#define HAND_OAM_TILES 16        /* 32x32 cursor sprite = 16 4bpp tiles (was hand_oam.h) */
+#define HAND_OAM_TILE_BYTES 32
+
 void boxoam_enter(void);                       /* enable OBJ, init OAM, upload hand + icon palettes */
 void boxoam_exit(void);                        /* disable OBJ, clear OAM (back to pure Mode 3)       */
 void boxoam_suspend(void);                     /* OBJ off without touching OAM (wrap a modal/summary)*/
@@ -29,5 +32,24 @@ void boxoam_set_frame(int frame);              /* swap to bob frame 0/1 (call fr
 void boxoam_cursor(int cur, bool on_title);    /* place/show the cursor hand over cell `cur`         */
 void boxoam_marks(const bool picked[30]);      /* show a "picked" mark on each selected cell (<=6)   */
 void boxoam_commit(void);                      /* flush OAM shadow to hardware (once per vblank)     */
+
+/* ---- trade picker additions (adapted from PokeDNA box_oam.c; see box_oam.c) ---- */
+bool boxoam_icons_available(void);             /* true when icon art (compiled or a registered ROM) exists */
+void boxoam_cursor_xy(int tip_x, int tip_y);   /* place the cursor so its tip points at (x,y)         */
+void boxoam_cursor_hide(void);                 /* hide the cursor (tab row)                          */
+
+/* PC party panel: the panel hides every grid column it covers (an OBJ cannot be
+ * clipped) and borrows six of those cells' OBJ tile ranges to hold the six party
+ * icons. The borrowed OBJ stay hidden; boxoam_cell_blit paints them into the
+ * bitmap, clipped to the panel tile. */
+void boxoam_strip_open(int x0, int x1);        /* hide columns overlapping [x0,x1)                    */
+void boxoam_strip_slot(int row, int x, int y, const PkMon* p);  /* party tile 1..5 (row 0..4); x,y kept for PokeDNA parity (OBJ stays hidden) */
+void boxoam_strip_slot1(int x, int y, const PkMon* p);          /* the offset tile (party 0)           */
+void boxoam_strip_close(void);                 /* restore the covered cells' own icons                */
+int  boxoam_strip_cell(int party_idx);         /* grid slot holding that party icon, -1 none          */
+
+/* Blit grid slot `slot`'s 32x32 icon (its VRAM tiles + palette bank) into the Mode-3
+ * bitmap at (x,y), clipped to [cx0,cx1) x [cy0,cy1). grey = the dimmed "not chosen" look. */
+void boxoam_cell_blit(int slot, int x, int y, int cx0, int cy0, int cx1, int cy1, bool grey);
 
 #endif /* BOX_OAM_H */
