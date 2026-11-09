@@ -2037,7 +2037,7 @@ static int app_menu(void) {
 /* UI preview (emulator only): fake an Omega so the themed menu shows read+write,
  * then loop the menu + settings so every Style/Palette/Layout can be exercised in
  * mGBA. Record Mix / Trade need real SD, so they show a notice instead. */
-static void ui_preview_loop(void) {
+static void __attribute__((unused)) ui_preview_loop(void) {
   active_flashcart = EZ_FLASH_OMEGA;
   log_line("== UI PREVIEW MODE (running under mGBA; no flashcart/SD) ==");
   while (1) {

@@ -79,3 +79,4 @@ build-vsd/
 /tools/vsd_img
 *.ci
 *.su
+__pycache__/
