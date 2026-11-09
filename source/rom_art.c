@@ -37,7 +37,7 @@ static uint16_t  s_wp_map[ROM_WP_MAP_ENTRIES];                 /* verified tilem
 static uint16_t  s_wp_tile[64] __attribute__((aligned(4)));    /* one expanded 8x8 tile    */
 static uint8_t   s_stage[ROM_MON_ICON_BYTES] __attribute__((aligned(4)));
 static RaStatus  s_status = RA_NONE;
-static char      s_label[24] = "none";
+static char      s_label[16] = "none";
 
 /* The read callback (PokeDNA iconrom_fatfs_read): one FIL, f_lseek only when the file
  * pointer is not already there; both the f_read result and br == len are checked. */
@@ -104,7 +104,7 @@ bool romart_open(const char* path) {
     return false;
   }
   s_status = RA_OK;
-  siprintf(s_label, "%s %s%u", kind_name(s_rc.kind), s_rc.code, (unsigned)s_rc.version);
+  sniprintf(s_label, sizeof(s_label), "%s %s%u", kind_name(s_rc.kind), s_rc.code, (unsigned)s_rc.version);
   boxoam_probe_reset();
   return true;
 }

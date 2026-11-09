@@ -80,7 +80,7 @@ LIBS        := -ltonc
 
 BUILD       := build
 SRCDIRS     := source lib lib/fatfs lib/ezflashomega lib/everdrivegbax5
-DATADIRS    :=          # OAM icon blobs are embedded via .incbin (source/mon_icons_oam_data.s), not bin2o
+DATADIRS    :=          # no embedded art (read from the user's ROM at runtime)
 INCDIRS     := source lib lib/fatfs lib/ezflashomega lib/everdrivegbax5
 LIBDIRS     := $(TONCLIB)
 
@@ -152,9 +152,12 @@ export VPATH  := \
 
 export DEPSDIR := $(CURDIR)/$(BUILD)
 
-CFILES   := $(foreach dir, $(SRCDIRS) , $(notdir $(wildcard $(dir)/*.c)))
+# The product carries NO art: icons/wallpapers/glove come from the user's own ROM at runtime
+# (source/rom_art.c). Locally generated blobs left over in source/ must never be compiled in.
+ART_BLOBS := wallpapers.c mon_icons_oam.c hand_oam.c mon_icons_oam_data.s mon_icons.c
+CFILES   := $(filter-out $(ART_BLOBS), $(foreach dir, $(SRCDIRS) , $(notdir $(wildcard $(dir)/*.c))))
 CPPFILES := $(foreach dir, $(SRCDIRS) , $(notdir $(wildcard $(dir)/*.cpp)))
-SFILES   := $(foreach dir, $(SRCDIRS) , $(notdir $(wildcard $(dir)/*.s)))
+SFILES   := $(filter-out $(ART_BLOBS), $(foreach dir, $(SRCDIRS) , $(notdir $(wildcard $(dir)/*.s))))
 BINFILES := $(foreach dir, $(DATADIRS), $(notdir $(wildcard $(dir)/*.*)))
 
 ifeq ($(strip $(CPPFILES)),)

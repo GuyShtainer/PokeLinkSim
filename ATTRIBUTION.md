@@ -17,27 +17,15 @@ re-implementation is. pokeruby covers BOTH Pokémon Ruby and Sapphire. The pret
 decompilations are unofficial reverse-engineering projects; consult them upstream.
 
 ## Artwork: bundled in releases, not in the source tree
-This **repository / source tree** ships **no Pokémon sprite/icon art** and **no
-verbatim in-game text** (item/move/ability descriptions) — both are gitignored, not
-committed. The downloadable **release `.gba` bundles ripped Pokémon box-icon sprites**
-(© Game Freak / The Pokémon Company) so the download "just works" — the same way
-community tools like PKHeX ship sprites. The source builds with short text fallbacks
-when the art is absent. Species/move/item *names* and factual data tables (base stats,
-types, catch rates) are retained. To build the icons yourself, drop a Gen-3 sprite pack
-locally and regenerate the gitignored blob (`source/mon_icons_data.h`) with
-`python3 tools/gen_icons.py`; that generated art must not be redistributed.
-
-The **PC box view** also bundles ripped art in the release `.gba` only — the 32×32
-animated mon **OBJ icon tiles**, the PC **box wallpapers**, and the **cursor hand**
-(all © Game Freak / The Pokémon Company). These are gitignored generated blobs
-(`source/mon_icons_oam.c`/`mon_icons_oam_data.s` + `data/mon_icons_oam_*.bin`,
-`source/wallpapers.c`, `source/hand_oam.c`), regenerated with `tools/gen_icons_oam.py`,
-`tools/gen_wallpaper.py`, `tools/gen_hand_oam.py`. The committed API headers
-(`mon_icons_oam.h`, `hand_oam.h`) + the weak fallback (`source/oam_art_stub.c`) let a
-clean art-free clone still build and run — the box just shows empty cells, a procedural
-grass backdrop, and a software cursor frame. The box-view UI (`source/box_oam.c`,
-`box_view.c`) is a clean-room reimplementation; only the pixel blobs are ripped, and
-they must not be redistributed.
+**No Pokémon art is shipped.** Neither this source tree nor the release `.gba` contains
+sprite, icon, wallpaper or cursor art, and no verbatim in-game text (item/move/ability
+descriptions). Icons, PC-box wallpapers and the glove cursor are read **at runtime from the
+user's own retail ROM**, registered in Settings -> Art ROM (the ROM stays on the user's SD
+card; nothing is copied into the app or into any release). Without a ROM the app shows
+text chips, a procedural grass backdrop and an arrow cursor. Species/move/item *names* and
+factual data tables (base stats, types, catch rates) are retained. The ROM readers
+(`rom_map`, `rom_lz77`, `rom_mon`, `rom_wallpaper`, `rom_hand`) are verbatim ports from
+PokeDNA (also Guy's, GPLv3); the box-view UI is a clean-room reimplementation.
 
 ## Vendored: gba-flashcartio  (`lib/`: flashcartio.*, sys.h, fatfs/, ezflashomega/, everdrivegbax5/)
 Vendored from afska/gba-flashcartio. Copyright (c) afska. See
