@@ -8,7 +8,7 @@
  *
  *   cd tests && cc -O1 -I../source host_romart_test.c ../source/rom_map.c ../source/rom_lz77.c \
  *     ../source/rom_mon.c ../source/rom_wallpaper.c ../source/rom_hand.c -o host_romart && \
- *     PLS_ROM_DIR=/Users/guyshtainer/VSCodeProjects/gba-toolkit/roms ./host_romart
+ *     PLS_ROM_DIR=<gba-toolkit>/roms ./host_romart
  */
 #include <stdio.h>
 #include <stdint.h>
@@ -867,6 +867,144 @@ static int hand_run(const char* dir) {
   return hand_fails;
 }
 
+/* ======================= ported from host_romident_test.c (PokeDNA @ce6b63d4) ======================= */
+static int ident_checks = 0, ident_fails = 0;
+#define ident_CHECK(cond, ...) do { \
+    ident_checks++; \
+    if (!(cond)) { ident_fails++; printf("FAIL: "); printf(__VA_ARGS__); printf("\n"); } \
+  } while (0)
+
+/* Build a synthetic 0xC0 header: hdr[0xB2] = gba (0x96 unless told otherwise),
+ * code at 0xAC (4 bytes), version at 0xBC, title at 0xA0 (12 bytes, space-padded
+ * like a real header -- rom_identify() only ever compares the first 12 bytes,
+ * never relies on a NUL). */
+static void ident_build_hdr(uint8_t hdr[0xC0], const char* title, const char* code,
+                       uint8_t version, bool gba_marker) {
+  memset(hdr, 0, 0xC0);
+  hdr[0xB2] = gba_marker ? 0x96 : 0x00;
+  size_t tl = strlen(title); if (tl > 12) tl = 12;
+  memcpy(hdr + 0xA0, title, tl);
+  size_t cl = strlen(code); if (cl > 4) cl = 4;
+  memcpy(hdr + 0xAC, code, cl);
+  hdr[0xBC] = version;
+}
+
+#define IDENT_MIB16 (16u * 1024u * 1024u)
+#define IDENT_MIB32 (32u * 1024u * 1024u)
+
+static int ident_run(const char* dir) {
+  uint8_t hdr[0xC0];
+  RomKind kind;
+  RomIdent id;
+
+  /* rule (b): pinned code+version, correct size, correct title -> RETAIL */
+  ident_build_hdr(hdr, "POKEMON EMER", "BPEE", 0, true);
+  id = rom_identify(hdr, IDENT_MIB16, &kind);
+  ident_CHECK(id == ROM_ID_RETAIL, "retail BPEE r0 @16 MiB got ident=%d, expected RETAIL", id);
+  ident_CHECK(kind == ROM_EMERALD, "retail BPEE r0 got kind=%d, expected ROM_EMERALD", kind);
+
+  /* rule (c): pinned code+version, correct size, WRONG title -> HACK, base known */
+  ident_build_hdr(hdr, "POKEMON HACK", "BPEE", 0, true);
+  id = rom_identify(hdr, IDENT_MIB16, &kind);
+  ident_CHECK(id == ROM_ID_HACK, "BPEE r0 titled 'POKEMON HACK' got ident=%d, expected HACK", id);
+  ident_CHECK(kind == ROM_EMERALD, "BPEE r0 titled 'POKEMON HACK' got kind=%d, expected ROM_EMERALD "
+        "(the impersonated game, per decision 4)", kind);
+
+  /* rule (c): pinned code+version, correct title, WRONG size (32 MiB) -> HACK, base known.
+   * This is the case that needed rom_open() to read the header even when size mismatches
+   * a retail cart -- rom_identify() itself takes size as a parameter regardless. */
+  ident_build_hdr(hdr, "POKEMON EMER", "BPEE", 0, true);
+  id = rom_identify(hdr, IDENT_MIB32, &kind);
+  ident_CHECK(id == ROM_ID_HACK, "BPEE r0 @32 MiB got ident=%d, expected HACK", id);
+  ident_CHECK(kind == ROM_EMERALD, "BPEE r0 @32 MiB got kind=%d, expected ROM_EMERALD", kind);
+
+  /* rule (d): code+version pair NOT on k_versions (BPEE version 9 does not exist),
+   * but the title starts "POKEMON" -> HACK, base kind UNKNOWN (ROM_NONE). Decision 4:
+   * an unattributable hack must never be guessed into a specific game's slot. */
+  ident_build_hdr(hdr, "POKEMON EMER", "BPEE", 9, true);
+  id = rom_identify(hdr, IDENT_MIB16, &kind);
+  ident_CHECK(id == ROM_ID_HACK, "BPEE version 9 got ident=%d, expected HACK (rule 1d)", id);
+  ident_CHECK(kind == ROM_NONE, "BPEE version 9 got kind=%d, expected ROM_NONE (base unknown)", kind);
+
+  /* rule (d): unpinned code, title starts "POKEMON" -> HACK, base kind unknown */
+  ident_build_hdr(hdr, "POKEMON XYZ", "ZZZZ", 0, true);
+  id = rom_identify(hdr, IDENT_MIB16, &kind);
+  ident_CHECK(id == ROM_ID_HACK, "'ZZZZ'+'POKEMON XYZ' got ident=%d, expected HACK", id);
+  ident_CHECK(kind == ROM_NONE, "'ZZZZ'+'POKEMON XYZ' got kind=%d, expected ROM_NONE", kind);
+
+  /* Review fix F3: genuine NON-US retail carts hit rule (d) too -- a real (code,
+   * version) pair k_versions simply doesn't pin (only the 11 US builds are).
+   * kind == ROM_NONE here means "the UI cannot say what this is" (unsupported
+   * region/build), NOT "this is a hack" -- app_register_rom() (pdna_main.c) now
+   * shows PDNA_ROMOTHER_* instead of PDNA_ROMHACK_* whenever kind == ROM_NONE, so
+   * this asserts the ONE signal that banner-selection logic reads. */
+  ident_build_hdr(hdr, "POKEMON RUBY", "AXVD", 0, true);  /* Ruby, German */
+  id = rom_identify(hdr, IDENT_MIB16, &kind);
+  ident_CHECK(id == ROM_ID_HACK, "'AXVD' (Ruby DE) got ident=%d, expected HACK (rule 1d, "
+        "genuine non-US retail, NOT a real hack)", id);
+  ident_CHECK(kind == ROM_NONE, "'AXVD' (Ruby DE) got kind=%d, expected ROM_NONE -- the UI "
+        "must show 'unsupported ROM', never 'ROM HACK'", kind);
+
+  ident_build_hdr(hdr, "POKEMON EMER", "BPEJ", 0, true);  /* Emerald, Japanese */
+  id = rom_identify(hdr, IDENT_MIB16, &kind);
+  ident_CHECK(id == ROM_ID_HACK, "'BPEJ' (Emerald JP) got ident=%d, expected HACK (rule 1d)", id);
+  ident_CHECK(kind == ROM_NONE, "'BPEJ' (Emerald JP) got kind=%d, expected ROM_NONE", kind);
+
+  ident_build_hdr(hdr, "POKEMON EMER", "BPES", 0, true);  /* Emerald, Spanish */
+  id = rom_identify(hdr, IDENT_MIB16, &kind);
+  ident_CHECK(id == ROM_ID_HACK, "'BPES' (Emerald ES) got ident=%d, expected HACK (rule 1d)", id);
+  ident_CHECK(kind == ROM_NONE, "'BPES' (Emerald ES) got kind=%d, expected ROM_NONE", kind);
+
+  /* rule (e): unpinned code, title does NOT start "POKEMON" -> NOT_POKEMON */
+  ident_build_hdr(hdr, "TETRIS", "ZZZZ", 0, true);
+  id = rom_identify(hdr, IDENT_MIB16, &kind);
+  ident_CHECK(id == ROM_ID_NOT_POKEMON, "'ZZZZ'+'TETRIS' got ident=%d, expected NOT_POKEMON", id);
+  ident_CHECK(kind == ROM_NONE, "'ZZZZ'+'TETRIS' got kind=%d, expected ROM_NONE", kind);
+
+  /* rule (a): hdr[0xB2] != 0x96 -> NOT_GBA, checked before anything else in the
+   * header is trusted (even a header that otherwise looks like retail Emerald). */
+  ident_build_hdr(hdr, "POKEMON EMER", "BPEE", 0, false);
+  id = rom_identify(hdr, IDENT_MIB16, &kind);
+  ident_CHECK(id == ROM_ID_NOT_GBA, "hdr[0xB2]=0 got ident=%d, expected NOT_GBA", id);
+  ident_CHECK(kind == ROM_NONE, "hdr[0xB2]=0 got kind=%d, expected ROM_NONE", kind);
+
+  /* base_kind may be passed NULL (rom_open() itself always passes a real pointer,
+   * but the contract should not crash a caller that doesn't care). */
+  ident_build_hdr(hdr, "POKEMON EMER", "BPEE", 0, true);
+  id = rom_identify(hdr, IDENT_MIB16, 0);
+  ident_CHECK(id == ROM_ID_RETAIL, "NULL base_kind still classifies RETAIL, got ident=%d", id);
+
+  /* ---- the BLOCKING anti-false-positive proof: all five corpus ROMs -> RETAIL ---- */
+  {
+    static const char* names[] = { "Emerald", "Ruby", "Sapphire", "FireRed", "LeafGreen" };
+    char path[512];
+    int seen = 0;
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+      snprintf(path, sizeof path, "%s/%s.gba", dir, names[i]);
+      FILE* f = fopen(path, "rb");
+      if (!f) { printf("SKIP corpus %s (no %s)\n", names[i], path); continue; }
+      seen++;
+      uint8_t chdr[0xC0];
+      size_t got = fread(chdr, 1, sizeof chdr, f);
+      fseek(f, 0, SEEK_END);
+      long sz = ftell(f);
+      fclose(f);
+      ident_CHECK(got == sizeof chdr, "%s: short header read (%zu of %zu bytes)",
+            names[i], got, sizeof chdr);
+      if (got != sizeof chdr) continue;
+      RomKind ck; RomIdent cid = rom_identify(chdr, (uint32_t)sz, &ck);
+      ident_CHECK(cid == ROM_ID_RETAIL,
+            "%s: got ident=%d (%s), expected RETAIL -- a misdetected retail ROM is BLOCKING",
+            names[i], cid,
+            cid == ROM_ID_HACK ? "HACK" : cid == ROM_ID_NOT_POKEMON ? "NOT_POKEMON" : "NOT_GBA");
+    }
+    if (seen == 0) printf("SKIP: no corpus ROMs found at %s\n", dir);
+  }
+
+  printf("rom_identify test: %d checks, %d failure(s)\n", ident_checks, ident_fails);
+  return ident_fails;
+}
+
 /* ======================= synthetic tests (always run, no ROM needed) ======================= */
 static int syn_fails = 0, syn_checks = 0;
 static void syn_chk(const char* what, int cond) {
@@ -919,6 +1057,16 @@ static void syn_lz77(void) {
   syn_chk("lz77 truncated stream -> 0", mr_lz77(&rc, ROM_BASE + 42, out, sizeof out) == 0);
   syn_chk("lz77 NULL dst -> 0", mr_lz77(&rc, ROM_BASE + 0, NULL, 16) == 0);
   syn_chk("lz77 address outside the image -> 0", mr_lz77(&rc, ROM_BASE + 0x100000u, out, sizeof out) == 0);
+  { RomCtx z; memset(&z, 0, sizeof z); z.read = syn_zero_read; z.size = 0x100; uint8_t b[32];
+    syn_chk("rom_read_at: straddling the end refused", !rom_read_at(&z, ROM_BASE + 0xF0, b, 32));
+    syn_chk("rom_read_at: at size refused", !rom_read_at(&z, ROM_BASE + 0x100, b, 1)); }
+  { static uint8_t img[512]; uint32_t n = 0; memset(img, 0, sizeof img);
+    img[n++]=0x10; img[n++]=200; img[n++]=0; img[n++]=0; img[n++]=0x00;
+    for (int i = 0; i < 8; i++) img[n++] = 'a';
+    img[n++]=0x80; img[n++]=0x0F; img[n++]=0xFF;            /* fast path: disp 4096 > out 8 */
+    SynMem fm = { img, sizeof img }; RomCtx r2; memset(&r2, 0, sizeof r2);
+    r2.read = syn_read; r2.ctx = &fm; r2.size = sizeof img; static uint8_t o2[256];
+    syn_chk("lz77 fast-path back-reference before start -> 0", mr_lz77(&r2, ROM_BASE, o2, sizeof o2) == 0); }
 }
 
 static void syn_garbage_opens(void) {
@@ -1018,6 +1166,7 @@ int main(int argc, char** argv) {
   g_total_fail += mon_run(dir);
   g_total_fail += wp_run(dir);
   g_total_fail += hand_run(dir);
+  g_total_fail += ident_run(dir);
   sum_rom(dir, "Emerald", 1); sum_rom(dir, "FireRed", 1); sum_rom(dir, "LeafGreen", 1);
   sum_rom(dir, "Ruby", 0);    sum_rom(dir, "Sapphire", 0);
   g_total_fail += sum_fails;
