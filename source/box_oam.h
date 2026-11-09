@@ -34,7 +34,9 @@ void boxoam_marks(const bool picked[30]);      /* show a "picked" mark on each s
 void boxoam_commit(void);                      /* flush OAM shadow to hardware (once per vblank)     */
 
 /* ---- trade picker additions (adapted from PokeDNA box_oam.c; see box_oam.c) ---- */
-bool boxoam_icons_available(void);             /* true when icon art (compiled or a registered ROM) exists */
+bool boxoam_slot_has_icon(int slot);           /* the slot's tiles hold a valid icon (own or lent); else the caller draws a chip */
+bool boxoam_icons_available(void);             /* true when a registered ROM supplies icons (cached)  */
+void boxoam_probe_reset(void);                 /* drop that cache (romart_open/close call this)       */
 void boxoam_cursor_xy(int tip_x, int tip_y);   /* place the cursor so its tip points at (x,y)         */
 void boxoam_cursor_hide(void);                 /* hide the cursor (tab row)                          */
 
