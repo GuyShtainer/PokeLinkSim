@@ -18,7 +18,7 @@
 #include "gen3_mon.h"
 #include "gen3_box.h"      /* pk_resolve (caller already resolves; included for completeness) */
 #include "data_tables.h"
-#include "mon_icons.h"     /* mon_icon_for (32x32 RGB15; NULL when art-free) */
+#include "art_draw.h"      /* art_icon32: the registered ROM's icon (NULL path) */
 
 #define NCARDS 8
 
@@ -82,7 +82,7 @@ static void summary_bg(void) {
     fill_rect(0, b * 10, UI_SCR_W, 10, RGB15(6 - b / 5, 11 - b / 3, 22 - b / 2));
 }
 
-/* Icon source for the current pls_inspect_icon() call (NULL = the compiled RGB15 table). */
+/* Icon source for the current pls_inspect_icon() call (NULL = art_icon32, the registered ROM). */
 static PlsIconFn s_icon_fn = NULL;
 static void*     s_icon_ctx = NULL;
 
@@ -100,9 +100,8 @@ static void draw_left(const PkMon* p) {
   if (s_icon_fn) {
     s_icon_fn(30, 30, s_icon_ctx);               /* caller draws (e.g. from OBJ VRAM, or the text tag) */
   } else {
-    const u16* icon = mon_icon_for(p->species);
-    if (icon) ui_icon32(30, 30, icon);
-    else ui_text(28, 42, UI_DIM, "(no art)");
+    if (!art_icon32(30, 30, p->species, p->isEgg || p->isBadEgg, AD_NORMAL))
+      ui_text(28, 42, UI_DIM, "(no art)");
   }
   if (p->isShiny) ui_text(70, 16, C_HOT, "*");
 

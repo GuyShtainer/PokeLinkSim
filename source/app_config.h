@@ -29,6 +29,8 @@ int  config_get_menu_layout(void);             /* main-menu layout 0 list / 1 dp
 void config_set_menu_layout(int idx);
 bool config_get_turbo_backup(void);            /* 1-Tap launcher: write a rolling .bak first? */
 void config_set_turbo_backup(bool on);
+bool config_get_art_rom(char* out, int cap);   /* registered art-ROM path; false if none     */
+void config_set_art_rom(const char* path);     /* "" clears it                               */
 bool config_save(const char* ini_path);        /* write the INI back to the SD card         */
 
 #endif /* APP_CONFIG_H */

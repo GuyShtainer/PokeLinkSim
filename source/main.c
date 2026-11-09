@@ -44,7 +44,8 @@
 #include "gba_rtc.h"
 #include "log.h"
 #include "ui.h"
-#include "mon_icons.h"
+#include "rom_art.h"       /* the registered ROM: icons/wallpapers/glove */
+#include "art_draw.h"      /* Mode-3 icons from that ROM */
 #include "gen3_names.h"
 #include "team_prefs.h"
 #include "app_config.h"
@@ -105,6 +106,7 @@ static u8      EWRAM_BSS g_save[G3_SAVE_FILE_SIZE];
 static u8      EWRAM_BSS g_sb1[G3_SAVEBLOCK1_BYTES];
 static BrEntry EWRAM_BSS g_entries[BR_MAX];
 static int     g_nentries = 0;
+static uint32_t s_scan_gen = 0;      /* +1 per directory scan: g_entries was rewritten */
 static char    EWRAM_BSS g_cwd[PATH_MAX];
 static int     g_trade_mode = 0;   /* browse accepts ANY Gen-3 save (incl. FRLG) */
 
@@ -178,6 +180,12 @@ static int has_sav_ext(const char* n) {
   return (n[L - 3] == 's' || n[L - 3] == 'S') &&
          (n[L - 2] == 'a' || n[L - 2] == 'A') &&
          (n[L - 1] == 'v' || n[L - 1] == 'V');
+}
+
+static int has_gba_ext(const char* n) {
+  unsigned L = (unsigned)strlen(n);
+  if (L < 4 || n[L - 4] != '.') return 0;
+  return (n[L - 3] | 32) == 'g' && (n[L - 2] | 32) == 'b' && (n[L - 1] | 32) == 'a';
 }
 
 /* Backup files made by sf_backup are "<save>.bak", and ".bak1".."bak9" when an
@@ -309,8 +317,13 @@ static bool fill_save_preview(BrEntry* e, const char* fname, u32 sz) {
   return true;
 }
 
-static int browse_scan(void) {
+typedef enum { BR_SAV, BR_GBA } BrKind;
+
+/* BR_SAV: the Gen-3 save browser (loads + previews each file). BR_GBA: the Art ROM picker's
+ * listing -- directories and *.gba names only, no file is opened or read. */
+static int browse_scan_kind(BrKind kind) {
   show_msg("Scanning...", g_cwd);
+  s_scan_gen++;                                      /* the entries are about to change */
 
   g_nentries = 0;
   DIR dir; FILINFO fno;
@@ -318,8 +331,9 @@ static int browse_scan(void) {
 
   while (g_nentries < BR_MAX && f_readdir(&dir, &fno) == FR_OK && fno.fname[0]) {
     bool is_dir = (fno.fattrib & AM_DIR) != 0;
-    if (!is_dir && !has_sav_ext(fno.fname) &&
-        !(config_get_show_bak() && has_bak_ext(fno.fname))) continue;
+    if (kind == BR_GBA) { if (!is_dir && !has_gba_ext(fno.fname)) continue; }
+    else if (!is_dir && !has_sav_ext(fno.fname) &&
+             !(config_get_show_bak() && has_bak_ext(fno.fname))) continue;
 
     BrEntry e;
     memset(&e, 0, sizeof(e));
@@ -327,7 +341,7 @@ static int browse_scan(void) {
     e.is_dir = is_dir;
     e.dosdt  = ((u32)fno.fdate << 16) | fno.ftime;
 
-    if (!is_dir) {
+    if (!is_dir && kind == BR_SAV) {
       char path[PATH_MAX];
       if (!path_join(g_cwd, fno.fname, path)) continue;
       u32 sz = load_path(path);
@@ -347,6 +361,8 @@ static int browse_scan(void) {
   return g_nentries;
 }
 
+static int browse_scan(void) { return browse_scan_kind(BR_SAV); }
+
 static int br_rows(void) { return g_nentries + (at_root() ? 0 : 1); }
 
 static BrEntry* br_entry(int row) {
@@ -356,28 +372,41 @@ static BrEntry* br_entry(int row) {
   return &g_entries[ei];
 }
 
-/* Species "icon" with an art-free fallback. The public build bundles no sprite
- * art, so mon_icon_for() returns NULL and these draw a short text tag instead, so
- * Pokemon stay identifiable. A local icon build (tools/gen_icons.py ->
- * source/mon_icons_data.h, gitignored) restores real icons automatically. */
+/* Species "icon": the registered ROM's art when it has one (rom_art.c), else a short text
+ * tag, so Pokemon stay identifiable. PokeLinkSim bundles no sprite art. */
 static void draw_mon16(int x, int y, uint16_t species) {
-  const u16* ic = mon_icon_for(species);
-  if (ic) { ui_icon16(x, y, ic); return; }
+  if (art_icon16(x, y, species, false, AD_NORMAL)) return;
   char t[5]; const char* n = gen3_species_name(species);
   int i = 0; for (; i < 3 && n[i]; i++) t[i] = n[i]; t[i] = 0;
   ui_text(x, y + 4, UI_TEXT, t);
 }
 static void draw_mon32(int x, int y, uint16_t species, bool grey) {
-  const u16* ic = mon_icon_for(species);
-  if (ic) { if (grey) ui_icon32_grey(x, y, ic); else ui_icon32(x, y, ic); return; }
+  if (art_icon32(x, y, species, false, grey ? AD_GREY : AD_NORMAL)) return;
   char t[7]; const char* n = gen3_species_name(species);
   int i = 0; for (; i < 6 && n[i]; i++) t[i] = n[i]; t[i] = 0;
   ui_text(x, y + 12, grey ? UI_DIM : UI_TEXT, t);
 }
 
+/* The save panel is expensive with a ROM (six icon reads), so it is drawn only when the shown
+ * save changes: the key is (entry address, scan generation) and the list redraws around the
+ * panel's rectangle (clear_keep_panel) while it is unchanged. */
+static const BrEntry* s_pe = NULL;
+static uint32_t s_pgen = 0;
+static bool s_pvalid = false;
+static bool panel_unchanged(const BrEntry* e) { return s_pvalid && e == s_pe && s_pgen == s_scan_gen; }
+/* ui_clear() that leaves the save panel (LP_X..BP_W x BP_Y..BP_H) alone when `keep`. */
+static void clear_keep_panel(bool keep) {
+  if (!keep) { ui_clear(); s_pvalid = false; return; }
+  ui_fill_rect(0, 0, 240, BP_Y, UI_BG);
+  ui_fill_rect(LP_X + BP_W, BP_Y, 240 - LP_X - BP_W, BP_H, UI_BG);
+  ui_fill_rect(0, BP_Y + BP_H, 240, 160 - BP_Y - BP_H, UI_BG);
+}
+
 /* Draw a save summary panel (trainer + game, time + battle status, full party). */
 static void render_save_panel(int px, int py, int ph, const BrEntry* e, bool active,
                               const char* empty) {
+  if (panel_unchanged(e)) return;                  /* its pixels are still on screen */
+  s_pe = e; s_pgen = s_scan_gen; s_pvalid = true;
   ui_panel(px, py, BP_W, ph, UI_PANEL, active ? UI_TITLE : UI_BORDER);
   int x = px + 3, y = py + 3;
   char line[40];
@@ -395,7 +424,15 @@ static void render_save_panel(int px, int py, int ph, const BrEntry* e, bool act
 
   /* party as a strip of 16x16 icons (level under each) */
   int nshow = e->party_n > 6 ? 6 : e->party_n;
+  int ord[6];                                  /* icons read in ascending ROM-file order (one FAT walk) */
   for (int i = 0; i < nshow; i++) {
+    uint32_t k = romart_icon_offset(e->pspecies[i], false);
+    int j = i;
+    while (j > 0 && romart_icon_offset(e->pspecies[ord[j - 1]], false) > k) { ord[j] = ord[j - 1]; j--; }
+    ord[j] = i;
+  }
+  for (int n = 0; n < nshow; n++) {
+    int i = ord[n];
     draw_mon16(px + 2 + i * 19, y, e->pspecies[i]);
     siprintf(line, "%d", e->plevel[i]);
     ui_text(px + 2 + i * 19, y + 16, UI_DIM, line);
@@ -479,6 +516,7 @@ static int browse_multi(char paths[][PATH_MAX], Gen3Version vers[], BrEntry ents
   if (browse_scan() < 0) halt_msg("Cannot read SD root");
   int sel = 0, top = 0, n = 0;
   bool dirty = true;
+  s_pvalid = false;                                  /* first paint draws the panel */
   while (1) {
     int rows = br_rows();
     if (rows == 0) sel = 0; else if (sel >= rows) sel = rows - 1;
@@ -488,7 +526,7 @@ static int browse_multi(char paths[][PATH_MAX], Gen3Version vers[], BrEntry ents
     if (top < 0) top = 0;
 
     if (dirty) {
-      ui_clear();
+      clear_keep_panel(panel_unchanged(br_entry(sel)));   /* same save: keep its icons, 0 reads */
       char line[48], nbuf[40], hdr[40];
       siprintf(hdr, "MIX: pick saves  %d/%d", n, maxn);
       ui_truncate(line, hdr, 26); ui_text(2, HDR_Y, UI_TITLE, line);
@@ -540,7 +578,7 @@ static int browse_multi(char paths[][PATH_MAX], Gen3Version vers[], BrEntry ents
     else if (hit & KEY_LEFT)  { sel -= 7; if (sel < 0) sel = 0; }
     else if (hit & KEY_L)     { sel = 0; }
     else if (hit & KEY_R)     { sel = rows ? rows - 1 : 0; }
-    else if (hit & KEY_SELECT){ run_self_test(br_entry(sel)); }
+    else if (hit & KEY_SELECT){ run_self_test(br_entry(sel)); s_pvalid = false; }
     else if (hit & KEY_START) {
       if (n >= 2) return n;                                    /* >=2 picked -> begin the mix */
       else if (config_get_quick_mode()) {                      /* else toggle quick mode (as before) */
@@ -548,6 +586,7 @@ static int browse_multi(char paths[][PATH_MAX], Gen3Version vers[], BrEntry ents
       } else if (quick_enable_confirm()) {                     /* turning ON needs the danger confirm */
         config_set_quick_mode(true); config_save(CONFIG_PATH);
       }
+      s_pvalid = false;                                        /* the confirm screen cleared the panel */
     }
     else if (hit & KEY_B)     { if (!at_root()) { path_up(); browse_scan(); sel = 0; top = 0; persist_cwd(); } else return 0; }
     else if (hit & KEY_A) {
@@ -709,24 +748,55 @@ static void build_choice(int s, SbPartyChoice* out) {
  * opens the PC box of whichever save the cursor is on (its party row + box show
  * below). A toggles a mon in/out of THAT save's team (<=6 each); START commits. */
 
-/* One save's 3x2 party grid + N/6 count, in a panel. fcell>=0 highlights a cell. */
-static void render_team_side(int s, int bx, const char* owner, int fcell) {
-  ui_panel(bx, 16, BP_W, 128, UI_PANEL, fcell >= 0 ? UI_TITLE : UI_BORDER);
-  char hbuf[16], lab[12];
-  ui_truncate(hbuf, owner, 12);
-  ui_text(bx + 4, 19, UI_TITLE, hbuf);
+/* Cell geometry of render_team_side (shared with the focus-frame repaint). */
+static int team_cx(int bx, int cell) { return bx + 5 + (cell % 3) * 38; }
+static int team_cy(int cell) { return 34 + (cell / 3) * 50; }
+
+/* Move only the focus frame (0 SD reads): erase the old cell's frame, draw the new one's. */
+static void team_frame(int bx, int cell, bool on) {
+  assert(cell >= 0 && cell < 6);
+  int cx = team_cx(bx, cell), cy = team_cy(cell);
+  m3_frame(cx - 2, cy - 2, cx + 34, cy + 44, on ? UI_TITLE : UI_PANEL);
+}
+
+/* The N/6 count in the panel header. */
+static void team_count(int s, int bx) {
+  char lab[12];
+  ui_fill_rect(bx + BP_W - 26, 19, 24, 8, UI_PANEL);
   siprintf(lab, "%d/6", g_nchosen[s]);
   ui_text(bx + BP_W - 26, 19, g_nchosen[s] ? UI_OK : UI_WARN, lab);
-  for (int cell = 0; cell < 6; cell++) {
-    int cx = bx + 5 + (cell % 3) * 38;
-    int cy = 34 + (cell / 3) * 50;
-    if (cell == fcell) m3_frame(cx - 2, cy - 2, cx + 34, cy + 44, UI_TITLE);
-    if (cell >= g_npty[s]) continue;
-    bool ch = chosen_find(s, TP_PARTY, 0, (uint8_t)cell) >= 0;
-    draw_mon32(cx, cy, g_pty[s][cell].species, !ch);
-    siprintf(lab, "Lv%d", g_pty[s][cell].level);
-    ui_text(cx, cy + 34, ch ? UI_TEXT : UI_DIM, lab);
+}
+
+/* One party cell: frame, icon (a ROM read) or tag, level. */
+static void team_cell(int s, int bx, int cell, int fcell) {
+  assert(cell >= 0 && cell < 6);
+  char lab[12];
+  int cx = team_cx(bx, cell), cy = team_cy(cell);
+  if (cell == fcell) m3_frame(cx - 2, cy - 2, cx + 34, cy + 44, UI_TITLE);
+  if (cell >= g_npty[s]) return;
+  bool ch = chosen_find(s, TP_PARTY, 0, (uint8_t)cell) >= 0;
+  draw_mon32(cx, cy, g_pty[s][cell].species, !ch);
+  siprintf(lab, "Lv%d", g_pty[s][cell].level);
+  ui_text(cx, cy + 34, ch ? UI_TEXT : UI_DIM, lab);
+}
+
+/* One save's 3x2 party grid + N/6 count, in a panel. fcell>=0 highlights a cell.
+ * only_cell >= 0 repaints just that cell (and the count) over the existing panel. */
+static void render_team_side(int s, int bx, const char* owner, int fcell, int only_cell) {
+  assert(only_cell >= -1 && only_cell < 6);
+  if (only_cell >= 0) {
+    int cx = team_cx(bx, only_cell), cy = team_cy(only_cell);
+    ui_fill_rect(cx - 2, cy - 2, 37, 47, UI_PANEL);
+    team_cell(s, bx, only_cell, fcell);
+    team_count(s, bx);
+    return;
   }
+  ui_panel(bx, 16, BP_W, 128, UI_PANEL, fcell >= 0 ? UI_TITLE : UI_BORDER);
+  char hbuf[16];
+  ui_truncate(hbuf, owner, 12);
+  ui_text(bx + 4, 19, UI_TITLE, hbuf);
+  team_count(s, bx);
+  for (int cell = 0; cell < 6; cell++) team_cell(s, bx, cell, fcell);
   if (g_npty[s] == 0) ui_text(bx + 4, 36, UI_DIM, "(no party)");
 }
 
@@ -918,42 +988,56 @@ static bool pick_one_team(const BrEntry* e, const char* path, Gen3Version ver,
   char owner[20]; siprintf(owner, "%s %s", e->trainer, game_tag(e));
   int gcol = 0, grow = 0;
   const char* warn = NULL;
-  bool dirty = true;
+  /* what to repaint: full (entry, after a sub-screen), focus (a move: two frames, 0 reads),
+   * one cell (an A toggle: its icon + the count), the footer line */
+  bool rdr_full = true, rdr_foot = true;
+  int  rdr_cell = -1, shown = -1;
   while (1) {
     int cell = grow * 3 + (gcol % 3);
-    if (dirty) {
+    if (rdr_full) {
       ui_clear();
       char hdr[36]; siprintf(hdr, "REGISTER  save %d/%d", which, total);
       ui_text(2, 0, UI_TITLE, hdr);
       ui_text(150, 0, UI_DIM, "up to 6");
-      render_team_side(0, 60, owner, cell);
+      render_team_side(0, 60, owner, cell, -1);
+      shown = cell; rdr_full = false; rdr_foot = true; rdr_cell = -1;
+    } else {
+      if (cell != shown) { team_frame(60, shown, false); team_frame(60, cell, true); shown = cell; }
+      if (rdr_cell >= 0) { render_team_side(0, 60, owner, cell, rdr_cell); rdr_cell = -1; }
+    }
+    if (rdr_foot) {
+      ui_fill_rect(0, FOOT_Y, 240, 8, UI_BG);
       ui_text(2, FOOT_Y, warn ? UI_WARN : UI_DIM, warn ? warn : "A pk L PC R clr SEL st START");
-      dirty = false;
+      rdr_foot = false;
     }
     vsync();
     u16 mv  = key_repeat(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
     u16 hit = key_hit(KEY_A | KEY_B | KEY_START | KEY_SELECT | KEY_L | KEY_R);
     if (!mv && !hit) continue;
-    dirty = true; warn = NULL;
+    if (warn) rdr_foot = true;                                /* a stale warning is erased */
+    warn = NULL;
 
     if (hit & KEY_START) {
-      if (g_nchosen[0] == 0) { warn = "Pick >=1 mon!"; continue; }
+      if (g_nchosen[0] == 0) { warn = "Pick >=1 mon!"; rdr_foot = true; continue; }
       build_choice(0, out);
       remember_team_choice(0, e);    /* tp_set_team; caller tp_saves after commit */
       return true;
     }
     if (hit & KEY_B) return false;                 /* cancel the whole mix */
-    else if (hit & KEY_L) box_pick_modal(0, owner);            /* PokeDNA-look PC box picker */
+    else if (hit & KEY_L) { box_pick_modal(0, owner); rdr_full = true; }   /* PokeDNA-look PC box picker */
     else if (hit & KEY_R) {                                    /* clear ALL picks (party + PC) */
       chosen_clear(0);
       if (config_get_sfx_enabled()) sfx_play(SFX_CANCEL);
-      warn = "Cleared all picks";
+      warn = "Cleared all picks"; rdr_full = true;
     }
     else if (hit & KEY_SELECT) {
-      if (cell < g_npty[0]) pls_inspect(&g_pty[0][cell]);    /* PokeDNA-look 8-card stats */
+      if (cell < g_npty[0]) { pls_inspect(&g_pty[0][cell]); rdr_full = true; }   /* PokeDNA-look 8-card stats */
     }
     else if (hit & KEY_A) {
-      if (cell < g_npty[0] && !chosen_toggle(0, TP_PARTY, 0, (uint8_t)cell, &g_pty[0][cell])) warn = "Team is full (6)!";
+      if (cell < g_npty[0]) {
+        if (chosen_toggle(0, TP_PARTY, 0, (uint8_t)cell, &g_pty[0][cell])) rdr_cell = cell;
+        else { warn = "Team is full (6)!"; rdr_foot = true; }
+      }
     }
     else if (mv & KEY_LEFT)  { if (gcol > 0) gcol--; }
     else if (mv & KEY_RIGHT) { if (gcol < 2) gcol++; }
@@ -1025,11 +1109,11 @@ static void orb(int cx, int cy, int r, u16 body, u16 core) {   /* glow + body + 
   ui_disc(cx, cy, r / 2, core);
 }
 
-/* the actual 32x32 mon sprite (centred at cx,cy) when the local icon pack is
- * built; falls back to an abstract orb on the art-free build. */
-static void draw_mon_or_orb(int cx, int cy, int r, const u16* icon, u16 body, u16 core) {
-  if (icon) ui_icon32(cx - 16, cy - 16, icon);
-  else      orb(cx, cy, r, body, core);
+/* The actual 32x32 mon sprite (centred at cx,cy) when art_prefetch2 read it from the
+ * registered ROM (`which` 0/1 = the first / second prefetched icon); else an abstract orb. */
+static void draw_mon_or_orb(int cx, int cy, int r, int which, u16 body, u16 core) {
+  if (art_icon32_prefetched(which, cx - 16, cy - 16)) return;
+  orb(cx, cy, r, body, core);
 }
 
 static void burst_fx(int cx, int cy, int t, u16 ring, u16 inner) {   /* flash -> ring + sparks */
@@ -1048,16 +1132,15 @@ static void trade_animation(uint16_t spA, uint16_t spB) {
   if (!config_get_anim_enabled()) { play_jingle(SFX_TRADE, 30); return; }
   const int cx = 120, cy = 80;
   u16 cA = g_theme.accent, cB = g_theme.ok, core = g_theme.text;
-  const u16* iA = mon_icon_for(spA);       /* real sprites when the icon pack is built */
-  const u16* iB = mon_icon_for(spB);
+  (void)art_prefetch2(spA, spB);           /* the ROM's icons, read once (SD) before the loops */
   sfx_play(SFX_TRADE);
   for (int t = 0; t <= 48; t += anim_fast()) {              /* arc inward, crossing */
     ui_clear();
     ui_text(84, 10, UI_TITLE, "TRADING");
     int ax = -20 + (cx + 20) * t / 48, bx = 260 - (cx + 20) * t / 48;
     int arc = (t * (48 - t)) / 24;
-    draw_mon_or_orb(ax, cy - arc, 12, iA, cA, core);
-    draw_mon_or_orb(bx, cy + arc, 12, iB, cB, core);
+    draw_mon_or_orb(ax, cy - arc, 12, 0, cA, core);
+    draw_mon_or_orb(bx, cy + arc, 12, 1, cB, core);
     ui_text(2, FOOT_Y, UI_DIM, "hold R = fast");
     anim_frame();
   }
@@ -1065,28 +1148,29 @@ static void trade_animation(uint16_t spA, uint16_t spB) {
   for (int t = 0; t <= 40; t += anim_fast()) {              /* settle swapped */
     ui_clear();
     ui_text(84, 10, UI_TITLE, "TRADING");
-    draw_mon_or_orb(cx + 120 * t / 40, cy, 12, iA, cA, core);
-    draw_mon_or_orb(cx - 120 * t / 40, cy, 12, iB, cB, core);
+    draw_mon_or_orb(cx + 120 * t / 40, cy, 12, 0, cA, core);
+    draw_mon_or_orb(cx - 120 * t / 40, cy, 12, 1, cB, core);
     anim_frame();
   }
+  art_prefetch_drop();
   sfx_silence();
 }
 
 /* Post-write celebration: the two received orbs pulse under a ring. */
 static void trade_success_anim(uint16_t spA_recv, uint16_t spB_recv) {
   if (!config_get_anim_enabled()) { play_jingle(SFX_SUCCESS, 45); return; }
-  const u16* iA = mon_icon_for(spA_recv);
-  const u16* iB = mon_icon_for(spB_recv);
+  (void)art_prefetch2(spA_recv, spB_recv);
   sfx_play(SFX_SUCCESS);
   for (int t = 0; t < 55; t += anim_fast()) {
     ui_clear();
     ui_text(60, 22, UI_OK, "TRADE COMPLETE");
     int pr = 12 + ((t >> 2) & 3);
-    draw_mon_or_orb(88, 84, pr, iA, g_theme.accent, g_theme.text);
-    draw_mon_or_orb(152, 84, pr, iB, g_theme.ok, g_theme.text);
+    draw_mon_or_orb(88, 84, pr, 0, g_theme.accent, g_theme.text);
+    draw_mon_or_orb(152, 84, pr, 1, g_theme.ok, g_theme.text);
     if (t & 8) { ring_poly(88, 84, 22, g_theme.gold); ring_poly(152, 84, 22, g_theme.gold); }  /* pulsing aura */
     anim_frame();
   }
+  art_prefetch_drop();
   sfx_silence();
 }
 
@@ -1503,7 +1587,7 @@ static void tp_panel(const TpCtx* c) {
     }
   } else if (g_boxmons[st->cur].species) {
     m = &g_boxmons[st->cur];
-    slot = (m->isEgg || m->isBadEgg) ? -1 : st->cur;      /* an egg has no icon tiles */
+    slot = st->cur;                                       /* an egg's slot holds the ROM Egg icon */
     order = tpick_order(st, tp_box_loc(st, st->cur));
   }
   char pair[24];
@@ -1632,10 +1716,11 @@ static void tp_render(TpCtx* c, uint16_t dirty) {
   tp_cursor(c);
 }
 
-/* The summary screen's icon: the mon's OBJ-VRAM tiles, or the "(no art)" note when artless. */
+/* The summary screen's icon: the mon's OBJ-VRAM tiles (an egg's holds the ROM Egg icon), or the
+ * "(no art)" note when there is none. */
 static void tp_icon_cb(int x, int y, void* ctx) {
   int slot = *(const int*)ctx;
-  if (slot >= 0 && boxoam_icons_available()) boxoam_cell_blit(slot, x, y, 0, 0, UI_SCR_W, UI_SCR_H, false);
+  if (boxoam_slot_has_icon(slot)) boxoam_cell_blit(slot, x, y, 0, 0, UI_SCR_W, UI_SCR_H, false);
   else ui_text(28, 42, UI_DIM, "(no art)");
 }
 
@@ -1646,7 +1731,6 @@ static void tp_summary(const TpCtx* c) {
   if (!tpick_cur_loc(&c->st, &q)) return;
   const PkMon* m = (q.kind == TLOC_PARTY) ? &g_party[q.pslot] : &g_boxmons[q.bslot];
   int slot = (q.kind == TLOC_PARTY) ? boxoam_strip_cell(q.pslot) : (int)q.bslot;
-  if (m->isEgg || m->isBadEgg) slot = -1;                /* an egg has no icon tiles */
   boxoam_suspend();
   pls_inspect_icon(m, tp_icon_cb, &slot);
   boxoam_resume();
@@ -1911,10 +1995,102 @@ static void render_menu_dpad(int sel, const char* const* names) {
 /* Settings: two new axes (Style/Palette) + Menu Layout + existing toggles.
  * LEFT/RIGHT change a value, UP/DOWN move, B saves + returns. Persisted to
  * /pokelinksim/settings.ini. Style & Palette apply live so you see them here. */
+/* ---- Settings -> Art ROM: pick a retail .gba the app reads icons/wallpapers/glove from ----
+ * Browses with the shared g_cwd/g_entries but never persists the cwd (the save browser's
+ * last_dir must be untouched) and restores g_cwd on every exit. */
+static void render_rom_list(int sel, int top) {
+  char line[48], nbuf[40], hdr[40];
+  ui_clear();
+  siprintf(line, "Art ROM (.gba)  %s", g_cwd);
+  ui_truncate(hdr, line, 29);
+  ui_text(2, HDR_Y, UI_TITLE, hdr);
+  ui_panel(0, 12, 240, 134, UI_PANEL, UI_BORDER);
+  int rows = br_rows();
+  for (int r = 0; r < TRADE_LIST_ROWS; r++) {
+    int row = top + r;
+    if (row >= rows) break;
+    BrEntry* e = br_entry(row);
+    u16 ink = UI_SAVECLR;
+    if (!e) { siprintf(line, "[..] up"); ink = UI_WARN; }
+    else if (e->is_dir) { ui_truncate(nbuf, e->name, 24); siprintf(line, "%-24s  DIR", nbuf); ink = UI_DIRCLR; }
+    else { ui_truncate(nbuf, e->name, 29); siprintf(line, "%s", nbuf); }
+    ui_text_sel(3, 15 + r * 9, 234, row == sel, ink, line);
+  }
+  if (rows == 0) ui_text(40, 60, UI_DIM, "No .gba files here");
+  ui_text(2, FOOT_Y, UI_DIM, "A pick  B up/back  SEL none");
+}
+
+static void art_rom_start_dir(void) {      /* the current ROM's folder, else the card root */
+  char p[PATH_MAX];
+  g_cwd[0] = '/'; g_cwd[1] = 0;
+  if (!config_get_art_rom(p, sizeof(p))) return;
+  int i = (int)strlen(p);
+  while (i > 0 && p[i - 1] != '/') i--;
+  if (i > 1) { p[i - 1] = 0; if (dir_exists(p)) strcpy(g_cwd, p); }
+}
+
+static bool art_rom_try(const char* path) {  /* register path; on failure reopen the previous ROM */
+  if (romart_open(path)) {
+    config_set_art_rom(path);
+    config_save(CONFIG_PATH);
+    return true;
+  }
+  log_line("art rom rejected: %s", path);
+  show_msg("Not a supported", "Pokemon ROM");
+  ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
+  char prev[PATH_MAX];
+  if (config_get_art_rom(prev, sizeof(prev))) (void)romart_open(prev);   /* prior ROM was valid; a failure leaves the label at missing */
+  else romart_close();                                                   /* nothing registered: label stays none */
+  return false;
+}
+
+static void pick_art_rom(void) {
+  char saved[PATH_MAX];
+  strcpy(saved, g_cwd);
+  art_rom_start_dir();
+  if (browse_scan_kind(BR_GBA) < 0) { strcpy(g_cwd, saved); return; }
+  int sel = 0, top = 0;
+  bool dirty = true, done = false;
+  while (!done) {
+    int rows = br_rows();
+    if (rows == 0) sel = 0; else if (sel >= rows) sel = rows - 1;
+    if (sel < top) top = sel;
+    if (sel >= top + TRADE_LIST_ROWS) top = sel - TRADE_LIST_ROWS + 1;
+    if (top < 0) top = 0;
+    if (dirty) { render_rom_list(sel, top); dirty = false; }
+    vsync();
+    u16 mv  = key_repeat(KEY_UP | KEY_DOWN);
+    u16 hit = key_hit(KEY_LEFT | KEY_RIGHT | KEY_L | KEY_R | KEY_A | KEY_B | KEY_SELECT);
+    if (!mv && !hit) continue;
+    dirty = true;
+    if (mv & KEY_DOWN)       { if (rows) sel = (sel + 1) % rows; }
+    else if (mv & KEY_UP)    { if (rows) sel = (sel == 0) ? rows - 1 : sel - 1; }
+    else if (hit & KEY_RIGHT){ sel += 7; if (sel >= rows) sel = rows - 1; }
+    else if (hit & KEY_LEFT) { sel -= 7; if (sel < 0) sel = 0; }
+    else if (hit & KEY_L)    { sel = 0; }
+    else if (hit & KEY_R)    { sel = rows ? rows - 1 : 0; }
+    else if (hit & KEY_SELECT) {
+      romart_close(); config_set_art_rom(""); config_save(CONFIG_PATH); done = true;
+    } else if (hit & KEY_B) {
+      if (!at_root()) { path_up(); browse_scan_kind(BR_GBA); sel = 0; top = 0; }
+      else done = true;
+    } else if (hit & KEY_A) {
+      BrEntry* e = br_entry(sel);
+      char np[PATH_MAX];
+      if (!e) { if (!at_root()) { path_up(); browse_scan_kind(BR_GBA); sel = 0; top = 0; } }
+      else if (!path_join(g_cwd, e->name, np)) { /* too long: ignore */ }
+      else if (e->is_dir) { strcpy(g_cwd, np); browse_scan_kind(BR_GBA); sel = 0; top = 0; }
+      else if (art_rom_try(np)) done = true;
+    }
+  }
+  strcpy(g_cwd, saved);
+  s_pvalid = false;                                 /* g_entries was repurposed */
+}
+
 static void app_settings(void) {
-  static const char* labels[10] = { "Style", "Palette", "Menu Layout", "Animations",
+  static const char* labels[11] = { "Style", "Palette", "Menu Layout", "Animations",
                                     "Sound", "Backups", "Quick Mix", "Show .bak",
-                                    "1-Tap backup", "About" };
+                                    "1-Tap backup", "Art ROM", "About" };
   int sel = 0; bool dirty = true;
   while (1) {
     if (dirty) {
@@ -1923,8 +2099,8 @@ static void app_settings(void) {
       siprintf(tag, "%s/%s", ui_style_name(g_style), ui_palette_name(g_palette));
       ui_app_bar("Settings", tag);
       char val[48];
-      for (int i = 0; i < 10; i++) {
-        int y = 17 + i * 13; bool s = (i == sel);
+      for (int i = 0; i < 11; i++) {
+        int y = 17 + i * 12; bool s = (i == sel);
         switch (i) {
           case 0: siprintf(val, "< %s >", ui_style_name(g_style)); break;
           case 1: siprintf(val, "< %s >", ui_palette_name(g_palette)); break;
@@ -1935,22 +2111,25 @@ static void app_settings(void) {
           case 6: siprintf(val, "< %s >", config_get_quick_mode() ? "On" : "Off"); break;
           case 7: siprintf(val, "< %s >", config_get_show_bak() ? "On" : "Off"); break;
           case 8: siprintf(val, "< %s >", config_get_turbo_backup() ? "On" : "Off"); break;
+          case 9: siprintf(val, "%s", romart_label()); break;
           default: siprintf(val, "v0.9"); break;
         }
         u16 link = (i == 5 && !config_get_make_backups()) ? g_theme.warn : g_theme.text;
         ui_text_sel(6, y, 228, s, link, labels[i]);
         ui_text(232 - (int)strlen(val) * 8, y, s ? sel_bar_ink() : g_theme.accent, val);
       }
-      ui_hint_bar("<> change   A confirm", "B save+back");
+      ui_hint_bar("<> change  A pick ROM", "B back");
       ui_overlay();
       dirty = false;
     }
     vsync(); sfx_tick();
     u16 mv  = key_repeat(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
-    u16 hit = key_hit(KEY_B);
+    u16 hit = key_hit(KEY_B | KEY_A | KEY_SELECT);
     if (!mv && !hit) continue;
     dirty = true;
     if (hit & KEY_B) { config_save(CONFIG_PATH); return; }
+    if (sel == 9 && (hit & KEY_A)) { pick_art_rom(); continue; }
+    if (sel == 9 && (hit & KEY_SELECT)) { romart_close(); config_set_art_rom(""); continue; }
     int d = (mv & KEY_RIGHT) ? 1 : (mv & KEY_LEFT) ? -1 : 0;
     if (d) {
       switch (sel) {
@@ -1975,8 +2154,8 @@ static void app_settings(void) {
         default: break;
       }
     }
-    else if (mv & KEY_UP)   sel = (sel + 9) % 10;
-    else if (mv & KEY_DOWN) sel = (sel + 1) % 10;
+    else if (mv & KEY_UP)   sel = (sel + 10) % 11;
+    else if (mv & KEY_DOWN) sel = (sel + 1) % 11;
   }
 }
 
@@ -2140,6 +2319,11 @@ int main(void) {
   config_load(CONFIG_PATH);
   ui_set_palette((Palette)config_get_theme());   /* apply persisted look before any menu */
   ui_set_style((Style)config_get_style());
+  {
+    char ar[PATH_MAX];
+    if (config_get_art_rom(ar, sizeof(ar)) && !romart_open(ar))
+      log_line("art rom %s: not usable, running artless", ar);
+  }
   char last_dir[PATH_MAX];
   if (config_get_last_dir(last_dir, sizeof(last_dir)) &&
       last_dir[0] == '/' && dir_exists(last_dir)) {

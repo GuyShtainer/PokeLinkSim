@@ -10,20 +10,17 @@
  *   ids 512..991  (480) : the 30 grid icons (slot s -> 512 + s*16, 16 tiles each)
  *   ids 992..1007 ( 16) : cursor hand (32x32)
  *
- * The mon-icon tiles/palettes (mon_icon_oam_*) and the hand tiles/palette
- * (hand_oam_*) are ripped-art blobs; when absent (clean art-free build) the weak
- * fallbacks in oam_art_stub.c make every icon empty and the cursor is the original arrow
- * below (ported from PokeDNA), so navigation still reads.
+ * No art is compiled in. The 32x32 icons (frame 0 of the ROM's 2-frame icon, palette banks
+ * 0..2) and the glove come out of the user's registered ROM (rom_art.c); without one every
+ * icon cell is empty (boxview draws name chips) and the cursor is the original arrow below
+ * (ported from PokeDNA), so navigation still reads. The 2-frame pose swap is gone: one frame
+ * per icon means no re-reads while the box idles; only the 1-px bob stays.
  */
 #include <tonc.h>
 #include <assert.h>
 #include "box_oam.h"
-#include "mon_icons_oam.h"
-
-/* The local-art build supplies the glove (hand_oam.c, gitignored); the public build has
- * none, so these resolve to NULL and the original arrow below is used. */
-extern const uint8_t  hand_oam_cursor_tiles[HAND_OAM_TILES * HAND_OAM_TILE_BYTES] __attribute__((weak));
-extern const uint16_t hand_oam_pal[16] __attribute__((weak));
+#include "rom_art.h"
+#include "rom_mon.h"          /* ROM_MON_OFF_NONE */
 
 /* grid geometry -- MUST match the box view in main.c */
 #define COLS    6
@@ -39,10 +36,13 @@ extern const uint16_t hand_oam_pal[16] __attribute__((weak));
 /* OBJ tile ids (charblock-4-relative 4bpp indices; only 512..1023 valid in bitmap modes) */
 #define TID_ICON0   512                 /* slot s -> TID_ICON0 + s*16            */
 #define TID_HAND    992                 /* cursor hand (16 tiles)                */
+#define ICON_TILES  16                  /* 4bpp tiles per 32x32 icon             */
+#define ICON_BYTES  (ICON_TILES * 32)
 #define TID_MARK    1008                /* "picked" mark (1 tile, procedural)    */
 
 /* OBJ palette banks */
-#define PB_HAND     13                  /* cursor hand (icon banks use 0..12)    */
+#define PB_ICON_BANKS 3                 /* ROM icon palettes 0..2 (rom_mon's three)  */
+#define PB_HAND     13                  /* cursor hand                            */
 #define PB_MARK     15                  /* "picked" mark colour                  */
 
 /* OAM entry assignment */
@@ -55,11 +55,9 @@ extern const uint16_t hand_oam_pal[16] __attribute__((weak));
 static OBJ_ATTR s_shadow[128];          /* OAM shadow; flushed in vblank          */
 static uint8_t  s_iconbank[30];         /* palette bank per grid slot             */
 static uint8_t  s_occupied[30];         /* 1 if slot has an icon                  */
-static uint16_t s_species[30];          /* species per slot (for the frame swap)  */
-static int      s_frame = 0;            /* current bob frame (0/1) in OBJ VRAM     */
+static uint16_t s_species[30];          /* species per slot (re-read after a party-panel lend); bit 15 = egg */
 static int      s_bob = 0;              /* current unison Y-bob offset (0/1)      */
 static bool     s_hand_art = false;     /* glove art present (else the arrow)     */
-static int8_t   s_icons = -1;           /* icon art probe: -1 unknown, 0 no, 1 yes */
 static uint8_t  s_covered[30];          /* grid slot hidden by the party panel    */
 static uint8_t  s_bstate[30];           /* 0 own, 1 party icon borrowed, 2 borrowed but empty */
 static uint8_t  s_bbank[30];            /* palette bank of a borrowed party icon  */
@@ -83,14 +81,22 @@ static void strip_reset(void) {
   s_strip_extra = -1;
 }
 
-/* Upload grid slot s's OWN mon icon (current bob frame) into its tile range. */
+/* Read icon (species | 0x8000 = egg) and put it in slot s's tile range; the bank comes back
+ * in *bank. False = no icon for it (unreadable, or no ROM). */
+static bool put_icon(int s, uint16_t sp_egg, int* bank) {
+  assert(s >= 0 && s < 30);
+  assert(bank != 0);
+  if (!romart_icon_frame((uint16_t)(sp_egg & 0x7FFFu), (sp_egg & 0x8000u) != 0, bank)) return false;
+  upload_tiles(TID_ICON0 + s * ICON_TILES, romart_stage(), ICON_BYTES);
+  return true;
+}
+
+/* Upload grid slot s's OWN mon icon again (after a party panel lent the tiles out). */
 static void upload_slot(int s) {
   assert(s >= 0 && s < 30);
-  assert(s_frame == 0 || s_frame == 1);
-  const uint8_t* tiles; int bank;
-  if (mon_icon_oam_for_form_frame(s_species[s], 0, (uint8_t)s_frame, &tiles, &bank))
-    upload_tiles(TID_ICON0 + s * MON_ICON_OAM_TILES, tiles,
-                 MON_ICON_OAM_TILES * MON_ICON_OAM_TILE_BYTES);
+  int bank;
+  if (put_icon(s, s_species[s], &bank)) s_iconbank[s] = (uint8_t)bank;
+  else s_occupied[s] = 0;                           /* the re-read failed: the cell shows its chip */
 }
 
 /* ---- the original arrow cursor (artless fallback) -------------------------------
@@ -139,17 +145,21 @@ const uint8_t arrow_cursor_tiles[HAND_OAM_TILES * HAND_OAM_TILE_BYTES] = {
 void boxoam_enter(void) {
   oam_init(s_shadow, 128);                          /* clears shadow to hidden      */
   for (int i = 0; i < 30; i++) { s_occupied[i] = 0; s_iconbank[i] = 0; }
-  s_bob = 0; s_frame = 0;
+  s_bob = 0;
 
-  /* shared icon palettes -> banks 0..12 (208 colours) */
-  for (int i = 0; i < MON_ICON_OAM_BANKS * MON_ICON_OAM_PALLEN; i++)
-    pal_obj_mem[i] = mon_icon_oam_pal[i];
-  /* cursor: the glove when its art is linked in, else the original arrow. Palette -> bank 13,
-   * tiles -> id 992. */
-  s_hand_art = ((const void*)hand_oam_cursor_tiles != NULL) && ((const void*)hand_oam_pal != NULL);
+  /* the ROM's three icon palettes -> OBJ banks 0..2 (zero when no ROM) */
   {
-    const uint8_t*  ht = s_hand_art ? hand_oam_cursor_tiles : arrow_cursor_tiles;
-    const uint16_t* hp = s_hand_art ? hand_oam_pal : arrow_cursor_pal;
+    const uint16_t* ip = romart_icon_pals();
+    bool have = (romart_status() == RA_OK);
+    for (int i = 0; i < PB_ICON_BANKS * 16; i++) pal_obj_mem[i] = have ? ip[i] : 0;
+  }
+  /* cursor: the ROM's glove (bank 13, tiles id 992) when its revision is pinned, else the
+   * original arrow. The glove frame is read into romart's stage buffer, then DMA'd. */
+  {
+    uint16_t hp_rom[16];
+    s_hand_art = romart_hand(romart_stage(), hp_rom);
+    const uint8_t*  ht = s_hand_art ? romart_stage() : arrow_cursor_tiles;
+    const uint16_t* hp = s_hand_art ? hp_rom : arrow_cursor_pal;
     for (int i = 0; i < 16; i++) pal_obj_mem[PB_HAND * 16 + i] = hp[i];
     upload_tiles(TID_HAND, ht, HAND_OAM_TILES * HAND_OAM_TILE_BYTES);
   }
@@ -200,43 +210,45 @@ static void place_grid_slot(int s) {
   obj_set_attr(oe(OE_ICON0 + s),
                ATTR0_SQUARE | ATTR0_4BPP | (y & ATTR0_Y_MASK),
                ATTR1_SIZE_32 | (x & ATTR1_X_MASK),
-               ATTR2_ID(TID_ICON0 + s * MON_ICON_OAM_TILES) | ATTR2_PRIO(2) |
+               ATTR2_ID(TID_ICON0 + s * ICON_TILES) | ATTR2_PRIO(2) |
                ATTR2_PALBANK(s_iconbank[s]));
 }
 
+/* Icon file offset of box cell c, ROM_MON_OFF_NONE for an empty cell or one without an icon. */
+static uint32_t cell_offset(const PkMon* m) {
+  assert(m != 0);
+  if (!m->species) return ROM_MON_OFF_NONE;
+  return romart_icon_offset(m->species, m->isEgg || m->isBadEgg);
+}
+
+/* Fetch the 30 icons in ascending FILE-offset order (FatFs seeks forward cheaply; the
+ * offsets ping-pong across the image otherwise), each: one read -> VRAM tiles. */
 void boxoam_load_box(const PkMon box[30]) {
   assert(box);
   assert(sizeof s_occupied == 30);
-  s_frame = 0;                                       /* a fresh box always shows frame 0 */
   strip_reset();                                     /* a flip starts from an uncovered grid */
+  uint32_t key[30]; uint8_t ord[30]; int n = 0;
   for (int s = 0; s < 30; s++) {
-    const uint8_t* tiles; int bank;
-    /* form 0: PokeLinkSim's PkMon doesn't track Unown form -> all Unown share one icon */
-    if (box[s].species && !box[s].isEgg && !box[s].isBadEgg &&
-        mon_icon_oam_for_form_frame(box[s].species, 0, 0, &tiles, &bank)) {
-      upload_tiles(TID_ICON0 + s * MON_ICON_OAM_TILES, tiles,
-                   MON_ICON_OAM_TILES * MON_ICON_OAM_TILE_BYTES);
-      s_occupied[s] = 1; s_iconbank[s] = (uint8_t)bank;
-      s_species[s] = box[s].species;
-      place_grid_slot(s);
-    } else {
-      s_occupied[s] = 0;
-      hide(OE_ICON0 + s);
-    }
+    s_occupied[s] = 0;
+    hide(OE_ICON0 + s);
+    uint32_t k = cell_offset(&box[s]);
+    if (k == ROM_MON_OFF_NONE) continue;
+    int j = n++;
+    while (j > 0 && key[j - 1] > k) { key[j] = key[j - 1]; ord[j] = ord[j - 1]; j--; }
+    key[j] = k; ord[j] = (uint8_t)s;
+  }
+  for (int i = 0; i < n; i++) {
+    int s = ord[i], bank;
+    uint16_t sp = (uint16_t)(box[s].species | ((box[s].isEgg || box[s].isBadEgg) ? 0x8000u : 0u));
+    if (!put_icon(s, sp, &bank)) continue;           /* a failed read: the cell shows its chip */
+    s_occupied[s] = 1; s_iconbank[s] = (uint8_t)bank; s_species[s] = sp;
+    place_grid_slot(s);
   }
 }
 
-/* The Gen-3 box "bob" -- a 2-frame pose swap. DMA the chosen frame's tiles for every
- * occupied icon into the same OBJ VRAM window. Call in the vblank window. */
-void boxoam_set_frame(int frame) {
-  frame &= 1;
-  if (frame == s_frame) return;
-  s_frame = frame;
-  for (int s = 0; s < 30; s++) {
-    if (!s_occupied[s] || s_covered[s]) continue;    /* covered slots may hold party icons */
-    upload_slot(s);
-  }
-}
+/* Kept for the callers' idle loop: the ROM icon has one frame here, so there is no pose swap
+ * (and so no re-read); only boxoam_set_bob moves the icons. */
+void boxoam_set_frame(int frame) { (void)frame; }
 
 void boxoam_set_bob(int dy) {
   if (dy == s_bob) return;
@@ -314,14 +326,10 @@ void boxoam_commit(void) {
  * icon through icon_tiles() on every blit; PokeLinkSim reads the tiles it already
  * uploaded to OBJ VRAM, so a blit costs no ROM or SD read. */
 
-/* Any icon art at all? (compiled blob or, from L4, a registered ROM.) Probed once. */
-bool boxoam_icons_available(void) {
-  assert(s_icons >= -1 && s_icons <= 1);
-  if (s_icons < 0) {
-    const uint8_t* t; int b;
-    s_icons = mon_icon_oam_for_form_frame(1, 0, 0, &t, &b) ? 1 : 0;
-  }
-  return s_icons == 1;
+bool boxoam_slot_has_icon(int slot) {
+  assert(slot >= -1 && slot < 30);
+  if (slot < 0 || slot >= 30) return false;
+  return s_bstate[slot] == 1 || (s_bstate[slot] == 0 && s_occupied[slot] != 0);   /* lent party icon or own icon */
 }
 
 /* Hide every grid cell the panel [x0,x1) covers; lend one covered cell per grid row to
@@ -347,11 +355,10 @@ static void strip_put(int s, const PkMon* p) {
   assert(s < 0 || s_covered[s]);                     /* only a covered cell is lent */
   if (s < 0 || s >= 30) return;
   s_bstate[s] = 2;
-  if (!p || !p->species || p->isEgg || p->isBadEgg) return;
-  const uint8_t* tiles; int bank;
-  if (!mon_icon_oam_for_form_frame(p->species, 0, 0, &tiles, &bank)) return;
-  upload_tiles(TID_ICON0 + s * MON_ICON_OAM_TILES, tiles,
-               MON_ICON_OAM_TILES * MON_ICON_OAM_TILE_BYTES);
+  if (!p || !p->species) return;
+  int bank;
+  uint16_t sp = (uint16_t)(p->species | ((p->isEgg || p->isBadEgg) ? 0x8000u : 0u));
+  if (!put_icon(s, sp, &bank)) return;
   s_bbank[s] = (uint8_t)bank;
   s_bstate[s] = 1;
 }
@@ -385,7 +392,8 @@ void boxoam_strip_close(void) {
   for (int s = 0; s < 30; s++) {
     if (!s_covered[s]) continue;
     s_covered[s] = 0; s_bstate[s] = 0;
-    if (s_occupied[s]) { upload_slot(s); place_grid_slot(s); }
+    if (s_occupied[s]) upload_slot(s);                 /* a failed re-read clears s_occupied */
+    if (s_occupied[s]) place_grid_slot(s);
     else hide(OE_ICON0 + s);
   }
   for (int r = 0; r < 5; r++) s_strip_reuse[r] = -1;
@@ -429,7 +437,7 @@ void boxoam_cell_blit(int slot, int x, int y, int cx0, int cy0, int cx1, int cy1
   if (slot < 0 || slot >= 30) return;
   bool borrowed = (s_bstate[slot] == 1);
   if (s_bstate[slot] == 2 || (!borrowed && !s_occupied[slot])) return;   /* nothing valid in those tiles */
-  const uint8_t* base = (const uint8_t*)tile_mem_obj[0] + (uint32_t)(TID_ICON0 + slot * MON_ICON_OAM_TILES) * 32u;
+  const uint8_t* base = (const uint8_t*)tile_mem_obj[0] + (uint32_t)(TID_ICON0 + slot * ICON_TILES) * 32u;
   const uint16_t* pal = &pal_obj_mem[(borrowed ? s_bbank[slot] : s_iconbank[slot]) * 16];
   for (int ty = 0; ty < 4; ty++)
     for (int tx = 0; tx < 4; tx++)

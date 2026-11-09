@@ -12,7 +12,8 @@
 #include "box_view.h"
 #include "ui.h"
 #include "data_tables.h"   /* pk_species_name / pk_item_name / pk_national_no */
-#include "box_oam.h"       /* boxoam_cell_blit / boxoam_icons_available */
+#include "box_oam.h"       /* boxoam_cell_blit */
+#include "rom_art.h"       /* romart_wallpaper_draw */
 
 /* filled rectangle helper (tonc m3_rect fills [l,r)x[t,b)) */
 static void fill_rect(int x, int y, int w, int h, u16 c) { m3_rect(x, y, x + w, y + h, c); }
@@ -47,28 +48,12 @@ static void draw_grass(int x, int y, int w, int h) {
   }
 }
 
-/* ---- real wallpaper blit (weak: the generated wallpapers.c overrides these) ---- */
-const uint16_t* wallpaper_tile_data(int wp, int* ntiles);
-const uint16_t* wallpaper_tilemap(int wp);
-__attribute__((weak)) const uint16_t* wallpaper_tile_data(int wp, int* n) { (void)wp; if (n) *n = 0; return 0; }
-__attribute__((weak)) const uint16_t* wallpaper_tilemap(int wp) { (void)wp; return 0; }
-
+/* ---- wallpaper: the user's ROM when it pins one, else the grass above ---- */
 static void wallpaper_draw(int wp) {
   assert(wp >= 0);
   assert(s_cx0 < s_cx1 && s_cy0 < s_cy1);
-  const int x = BV_WP_X, y = BV_WP_Y, w = BV_WP_W, h = BV_WP_H;
-  int nt; const uint16_t* tiles = wallpaper_tile_data(wp, &nt);
-  const uint16_t* map = wallpaper_tilemap(wp);
-  if (!tiles || !map) { draw_grass(x, y, w, h); return; }
-  for (int ty = 0; ty < 18; ty++)
-    for (int tx = 0; tx < 20; tx++) {
-      const uint16_t* t = tiles + (uint32_t)map[ty * 20 + tx] * 64;
-      int bx = x + tx * 8, by = y + ty * 8;
-      if (bx >= s_cx1 || bx + 8 <= s_cx0 || by >= s_cy1 || by + 8 <= s_cy0) continue;
-      for (int j = 0; j < 8 && by + j < y + h; j++)
-        for (int i = 0; i < 8 && bx + i < x + w; i++)
-          cplot(bx + i, by + j, t[j * 8 + i] & 0x7FFF);
-    }
+  if (romart_wallpaper_draw(wp, s_cx0, s_cy0, s_cx1 - s_cx0, s_cy1 - s_cy0)) return;
+  draw_grass(BV_WP_X, BV_WP_Y, BV_WP_W, BV_WP_H);   /* no ROM / Walda id / unpinned revision */
 }
 
 void boxview_wallpaper(int wp) { wallpaper_draw(wp); }
@@ -133,7 +118,7 @@ static const char* gender_str(uint8_t g) { return g == 0 ? " M" : g == 1 ? " F" 
 static void panel_icon(int icon_slot, int x, int y, bool grey) {
   assert(icon_slot >= -1 && icon_slot < BV_COLS * BV_ROWS);
   assert(x >= 0 && y >= 0);
-  if (icon_slot >= 0 && boxoam_icons_available())
+  if (boxoam_slot_has_icon(icon_slot))
     boxoam_cell_blit(icon_slot, x, y, 0, 0, UI_SCR_W, UI_SCR_H, grey);
   else
     ui_ptext(x - 6, y + 12, UI_DIM, "(no art)");
@@ -282,18 +267,18 @@ void boxview_menu(const char* title, const char* const rows[], const bool enable
 }
 
 /* adapted from PokeDNA pdna_box.c artless_cells L2310-2335: an original name chip per cell
- * (our 5x7 face, our colours) where the icon sprite does not exist. Eggs never have an
- * icon blob, so they always get the EGG chip. */
+ * (our 5x7 face, our colours) where no icon sprite is drawn (no ROM, an unreadable icon). An
+ * egg gets the EGG chip, a mon its species chip; a cell with an icon gets nothing. */
 void boxview_cells_artless(const PkMon box[30]) {
   assert(box);
   assert(BV_COLS * BV_ROWS == 30);
-  const bool art = boxoam_icons_available();
   for (int i = 0; i < BV_COLS * BV_ROWS; i++) {
     if (!box[i].species) continue;
     int cx = BV_GRID_X + (i % BV_COLS) * BV_CELL_W, cy = BV_GRID_Y + (i / BV_COLS) * BV_CELL_H;
+    if (boxoam_slot_has_icon(i)) continue;
     if (box[i].isEgg || box[i].isBadEgg)
       ui_name_chip(cx, cy + 5, BV_CELL_W - 2, 12, 0x2A7A, 0x0000, "EGG");
-    else if (!art)
+    else
       ui_name_chip(cx, cy + 5, BV_CELL_W - 2, 12, UI_PANEL, UI_TEXT, pk_species_name(box[i].species));
   }
 }
