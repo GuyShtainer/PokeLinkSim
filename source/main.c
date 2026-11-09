@@ -34,6 +34,9 @@
 #include <string.h>
 
 #include "flashcartio.h"
+#ifdef VSD_ENABLE
+#include "vsd.h"   /* emulator-only virtual SD (make vsd) */
+#endif
 #include "ff.h"
 #include "gen3_save.h"
 #include "savefile.h"
@@ -2078,6 +2081,9 @@ int main(void) {
   log_line("mGBA debug log: %s", log_under_mgba() ? "active" : "absent");
 
   show_msg("Detecting flashcart...", NULL);
+#ifdef VSD_ENABLE
+  if (!vsd_attach()) halt_msg("VSD attach failed");
+#else
   if (!flashcartio_activate()) {
     /* No cart. Under mGBA this is expected (the SD path isn't emulated), so boot
      * a UI PREVIEW to view the themed menu/settings in the emulator. On real
@@ -2088,6 +2094,7 @@ int main(void) {
              flashcartio_detect_code(), flashcartio_ezfo_page());
     halt_msg(m);                       /* 27 cols max; UI_COLS is 30 at x=6 */
   }
+#endif
   log_line("flashcart: %s", flashcart_name());
   {
     unsigned first = 0xFFFFu;
