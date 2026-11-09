@@ -11,6 +11,7 @@
 #include <tonc.h>
 #include <stdio.h>
 #include <string.h>
+#include <assert.h>
 
 #include "pls_summary.h"
 #include "ui.h"
@@ -94,6 +95,8 @@ static void draw_left(const PkMon* p) {
     int t = yy - 14; if (t > 63) t = 63;
     fill_rect(12, yy, 68, 1, RGB15(16 - t * 6 / 63, 22 - t * 6 / 63, 30 - t * 4 / 63));
   }
+  assert(p);
+  assert(s_icon_fn != NULL || s_icon_ctx == NULL);
   if (s_icon_fn) {
     s_icon_fn(30, 30, s_icon_ctx);               /* caller draws (e.g. from OBJ VRAM, or the text tag) */
   } else {
@@ -254,6 +257,8 @@ static void render_card(const PkMon* p, int card) {
 }
 
 void pls_inspect_icon(const PkMon* p, PlsIconFn icon, void* ctx) {
+  assert(icon != NULL || ctx == NULL);               /* a context only travels with a callback */
+  assert(s_icon_fn == NULL);                         /* not re-entrant */
   if (!p || p->species == 0) return;
   s_icon_fn = icon; s_icon_ctx = ctx;
   int card = 0; bool dirty = true;

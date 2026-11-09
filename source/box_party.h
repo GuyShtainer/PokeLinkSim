@@ -25,6 +25,10 @@ void boxparty_close(void);
  * `sel` = tile 0..5 or BP_CANCEL, highlighted with the cursor border. */
 void boxparty_draw(const PkMon pty[6], const uint8_t ord[6], int sel);
 
+/* Move the highlight from `old_sel` to `new_sel` (each -1, a tile or BP_CANCEL) by redrawing
+ * only those two tiles / the pill; the rest of the panel is untouched (no strobe). */
+void boxparty_draw_sel(const PkMon pty[6], const uint8_t ord[6], int old_sel, int new_sel);
+
 /* Where the cursor tip rests for `sel` (tile or CANCEL). */
 void boxparty_tip(int sel, int* x, int* y);
 

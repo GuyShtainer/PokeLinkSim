@@ -1414,6 +1414,8 @@ typedef struct {
   bool    party_open;      /* party panel (and its OBJ strip) is up   */
   bool    obj_off;         /* OBJ suspended while the A-menu is up    */
   char    owner[24];       /* "PICK n <trainer>" panel header         */
+  bool    party_drawn;     /* the last full repaint had the party panel */
+  int8_t  psel_drawn;      /* party highlight on screen: -1 none, 0..5, 6 = CANCEL */
 } TpCtx;
 
 static TradeLoc tp_box_loc(const TpState* st, int cell) {
@@ -1473,6 +1475,7 @@ static bool tp_load_side(TpCtx* c, int side, const char* path, const BrEntry* e,
   read_box_wallpapers(c->slot, c->wp);
   siprintf(c->owner, "PICK %d %.12s", side + 1, e->trainer);
   c->party_open = c->obj_off = false;
+  c->party_drawn = false; c->psel_drawn = -1;
   return true;
 }
 
@@ -1482,7 +1485,7 @@ static void tp_pads(const TpCtx* c) {
   assert(c->st.box < G3_TOTAL_BOXES);
   for (int cell = 0; cell < G3_IN_BOX; cell++) {
     int col = cell % BV_COLS, row = cell / BV_COLS;
-    if (c->party_open && col <= 4) continue;
+    if (c->party_open && col <= 3) continue;
     int o = tpick_order(&c->st, tp_box_loc(&c->st, cell));
     if (o > 0) boxview_cell_mark(BV_GRID_X + col * BV_CELL_W, BV_GRID_Y + row * BV_CELL_H, o);
   }
@@ -1499,7 +1502,8 @@ static void tp_panel(const TpCtx* c) {
       order = tpick_order(st, tp_party_loc(st->pcur));
     }
   } else if (g_boxmons[st->cur].species) {
-    m = &g_boxmons[st->cur]; slot = st->cur;
+    m = &g_boxmons[st->cur];
+    slot = (m->isEgg || m->isBadEgg) ? -1 : st->cur;      /* an egg has no icon tiles */
     order = tpick_order(st, tp_box_loc(st, st->cur));
   }
   char pair[24];
@@ -1531,7 +1535,7 @@ static void tp_footer(const TpCtx* c) {
 }
 
 /* Everything: backdrop, banner, tabs, grid, pads, party panel, left panel, footer, menu. */
-static void tp_full(const TpCtx* c) {
+static void tp_full(TpCtx* c) {
   const TpState* st = &c->st;
   assert(c && st->box < G3_TOTAL_BOXES);
   assert(st->n <= TP_MAX);
@@ -1541,17 +1545,20 @@ static void tp_full(const TpCtx* c) {
   bool ready = tpick_done_ready(st);
   ui_clear();
   boxview_wallpaper(c->wp[st->box]);
-  boxview_banner(bn);
+  if (c->party_open) boxview_banner_right(bn, BP_PANEL_X1 + 1);   /* the panel hides the bar's left part */
+  else boxview_banner(bn);
   boxview_tabs(st->focus == TF_TABS ? st->tab : -1, dl, ready);
-  if (!boxoam_icons_available()) boxview_cells_artless(g_boxmons);
+  boxview_cells_artless(g_boxmons);                  /* name chips when artless; eggs always */
   tp_pads(c);
   if (c->party_open) {
     uint8_t ord[6];
     for (int i = 0; i < 6; i++) ord[i] = (uint8_t)tpick_order(st, tp_party_loc(i));
     bool on = (st->focus == TF_PARTY) || (st->focus == TF_MENU && st->under == TF_PARTY);
-    boxparty_draw(g_party, ord, on ? st->pcur : -1);
+    c->psel_drawn = (int8_t)(on ? st->pcur : -1);
+    boxparty_draw(g_party, ord, c->psel_drawn);
     boxview_tab_done(false, dl, ready);
   }
+  c->party_drawn = c->party_open;
   tp_panel(c);
   tp_footer(c);
   if (st->focus == TF_MENU) tp_menu(c);
@@ -1570,12 +1577,52 @@ static void tp_cursor(const TpCtx* c) {
   }
 }
 
-/* Redraw what `dirty` names: a bare cursor/panel/menu change repaints only its piece. */
+/* TP_D_TABS: the tab row only. An open party panel hides the PARTY tab, so only DONE shows. */
+static void tp_tabs(const TpCtx* c) {
+  const TpState* st = &c->st;
+  assert(c);
+  assert(st->tab <= 1);
+  char dl[16];
+  tpick_done_label(st, dl);
+  bool ready = tpick_done_ready(st);
+  if (c->party_open) boxview_tab_done(false, dl, ready);
+  else boxview_tabs(st->focus == TF_TABS ? st->tab : -1, dl, ready);
+}
+
+/* TP_D_PARTY: move the highlight, redrawing only the old and the new tile / pill. */
+static void tp_party_sel(TpCtx* c) {
+  const TpState* st = &c->st;
+  assert(c && c->party_open);
+  assert(st->pcur <= BP_CANCEL);
+  uint8_t ord[6];
+  for (int i = 0; i < 6; i++) ord[i] = (uint8_t)tpick_order(st, tp_party_loc(i));
+  bool on = (st->focus == TF_PARTY) || (st->focus == TF_MENU && st->under == TF_PARTY);
+  int now = on ? st->pcur : -1;
+  boxparty_draw_sel(g_party, ord, c->psel_drawn, now);
+  c->psel_drawn = (int8_t)now;
+}
+
+/* TP_D_FOOTER: erase the footer line (wallpaper + backdrop; with the party panel open the
+ * warning lives in the left panel, which is repainted unless the caller just did) and redraw. */
+static void tp_footer_redraw(const TpCtx* c, bool repaint_panel) {
+  assert(c);
+  assert(c->st.box < G3_TOTAL_BOXES);
+  int x = c->party_open ? BP_PANEL_X1 + 1 : 80;
+  boxview_backdrop_rect(c->wp[c->st.box], x, 150, 240 - x, 10);
+  if (c->party_open && repaint_panel) tp_panel(c);
+  tp_footer(c);
+}
+
+/* Redraw what `dirty` names. Only the grid (or a panel open/close) repaints the screen; the
+ * party move, tabs, footer, left panel and menu each repaint just their own pixels. */
 static void tp_render(TpCtx* c, uint16_t dirty) {
   assert(c);
-  if (dirty & (TP_D_GRID | TP_D_PARTY | TP_D_TABS | TP_D_FOOTER)) tp_full(c);
+  if ((dirty & TP_D_GRID) || c->party_open != c->party_drawn) tp_full(c);
   else {
+    if (dirty & TP_D_TABS) tp_tabs(c);
+    if ((dirty & TP_D_PARTY) && c->party_open) tp_party_sel(c);
     if (dirty & TP_D_PANEL) tp_panel(c);
+    if (dirty & TP_D_FOOTER) tp_footer_redraw(c, !(dirty & TP_D_PANEL));
     if ((dirty & TP_D_MENU) && c->st.focus == TF_MENU) tp_menu(c);
   }
   bool want_off = (c->st.focus == TF_MENU);
@@ -1599,6 +1646,7 @@ static void tp_summary(const TpCtx* c) {
   if (!tpick_cur_loc(&c->st, &q)) return;
   const PkMon* m = (q.kind == TLOC_PARTY) ? &g_party[q.pslot] : &g_boxmons[q.bslot];
   int slot = (q.kind == TLOC_PARTY) ? boxoam_strip_cell(q.pslot) : (int)q.bslot;
+  if (m->isEgg || m->isBadEgg) slot = -1;                /* an egg has no icon tiles */
   boxoam_suspend();
   pls_inspect_icon(m, tp_icon_cb, &slot);
   boxoam_resume();

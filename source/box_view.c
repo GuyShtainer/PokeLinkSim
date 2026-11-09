@@ -17,15 +17,30 @@
 /* filled rectangle helper (tonc m3_rect fills [l,r)x[t,b)) */
 static void fill_rect(int x, int y, int w, int h, u16 c) { m3_rect(x, y, x + w, y + h, c); }
 
+/* Wallpaper clip rectangle [cx0,cx1) x [cy0,cy1): the whole screen except while
+ * boxview_backdrop_rect() repaints a small piece of the wallpaper. */
+static int s_cx0 = 0, s_cy0 = 0, s_cx1 = 240, s_cy1 = 160;
+static void cplot(int x, int y, u16 c) {
+  if (x >= s_cx0 && x < s_cx1 && y >= s_cy0 && y < s_cy1) m3_plot(x, y, c);
+}
+static void cfill(int x, int y, int w, int h, u16 c) {
+  assert(w >= 0 && h >= 0);
+  int x0 = x > s_cx0 ? x : s_cx0, y0 = y > s_cy0 ? y : s_cy0;
+  int x1 = x + w < s_cx1 ? x + w : s_cx1, y1 = y + h < s_cy1 ? y + h : s_cy1;
+  if (x0 < x1 && y0 < y1) m3_rect(x0, y0, x1, y1, c);
+}
+
 /* ---- procedural grass wallpaper (the art-free fallback) ---- */
 static void draw_leaf(int x, int y, u16 dk, u16 lt) {
-  m3_plot(x + 1, y, dk);     m3_plot(x + 2, y, lt);
-  m3_plot(x, y + 1, dk);     m3_plot(x + 1, y + 1, lt); m3_plot(x + 2, y + 1, dk);
-  m3_plot(x + 1, y + 2, dk);
+  cplot(x + 1, y, dk);     cplot(x + 2, y, lt);
+  cplot(x, y + 1, dk);     cplot(x + 1, y + 1, lt); cplot(x + 2, y + 1, dk);
+  cplot(x + 1, y + 2, dk);
 }
 static void draw_grass(int x, int y, int w, int h) {
+  assert(w > 0 && h > 0);
+  assert(s_cx0 < s_cx1 && s_cy0 < s_cy1);
   const u16 base = RGB15(19, 25, 12), dk = RGB15(13, 19, 6), lt = RGB15(22, 28, 15);
-  fill_rect(x, y, w, h, base);
+  cfill(x, y, w, h, base);
   for (int j = 0; j + 6 < h; j += 12) {
     int off = ((j / 12) & 1) ? 8 : 0;
     for (int i = off; i + 4 < w; i += 16) draw_leaf(x + i + 2, y + j + 3, dk, lt);
@@ -38,7 +53,9 @@ const uint16_t* wallpaper_tilemap(int wp);
 __attribute__((weak)) const uint16_t* wallpaper_tile_data(int wp, int* n) { (void)wp; if (n) *n = 0; return 0; }
 __attribute__((weak)) const uint16_t* wallpaper_tilemap(int wp) { (void)wp; return 0; }
 
-void boxview_wallpaper(int wp) {
+static void wallpaper_draw(int wp) {
+  assert(wp >= 0);
+  assert(s_cx0 < s_cx1 && s_cy0 < s_cy1);
   const int x = BV_WP_X, y = BV_WP_Y, w = BV_WP_W, h = BV_WP_H;
   int nt; const uint16_t* tiles = wallpaper_tile_data(wp, &nt);
   const uint16_t* map = wallpaper_tilemap(wp);
@@ -47,17 +64,34 @@ void boxview_wallpaper(int wp) {
     for (int tx = 0; tx < 20; tx++) {
       const uint16_t* t = tiles + (uint32_t)map[ty * 20 + tx] * 64;
       int bx = x + tx * 8, by = y + ty * 8;
+      if (bx >= s_cx1 || bx + 8 <= s_cx0 || by >= s_cy1 || by + 8 <= s_cy0) continue;
       for (int j = 0; j < 8 && by + j < y + h; j++)
         for (int i = 0; i < 8 && bx + i < x + w; i++)
-          m3_plot(bx + i, by + j, t[j * 8 + i] & 0x7FFF);
+          cplot(bx + i, by + j, t[j * 8 + i] & 0x7FFF);
     }
+}
+
+void boxview_wallpaper(int wp) { wallpaper_draw(wp); }
+
+/* Repaint the rectangle (x,y,w,h) of the box screen's backdrop: UI_BG, then whatever part of
+ * the wallpaper lies under it. Used to erase a footer line without repainting the screen. */
+void boxview_backdrop_rect(int wp, int x, int y, int w, int h) {
+  assert(wp >= 0);
+  assert(w > 0 && h > 0 && x >= 0 && y >= 0 && x + w <= 240 && y + h <= 160);
+  ui_fill_rect(x, y, w, h, UI_BG);
+  s_cx0 = x; s_cy0 = y; s_cx1 = x + w; s_cy1 = y + h;
+  wallpaper_draw(wp);
+  s_cx0 = 0; s_cy0 = 0; s_cx1 = 240; s_cy1 = 160;
 }
 
 /* ---- banner ---- */
 static void tri_left(int x, int y, u16 c)  { for (int i = 0; i < 4; i++) for (int j = 3 - i; j <= 3 + i; j++) m3_plot(x + i, y + j, c); }
 static void tri_right(int x, int y, u16 c) { for (int i = 0; i < 4; i++) for (int j = 3 - i; j <= 3 + i; j++) m3_plot(x + (3 - i), y + j, c); }
 
-void boxview_banner(const char* name) {
+/* Banner bar; the label is centred in [lx0, lx1) (the whole bar by default). */
+static void banner_draw(const char* name, int lx0, int lx1) {
+  assert(lx0 < lx1);
+  assert(name);
   const int x = BV_WP_X, y = BV_WP_Y, w = BV_WP_W;
   const u16 fill = RGB15(30, 27, 14), hi = RGB15(31, 31, 24), sh = RGB15(24, 15, 2),
             bd = RGB15(14, 9, 0), ink = RGB15(8, 5, 0);
@@ -67,14 +101,28 @@ void boxview_banner(const char* name) {
   m3_frame(x, y, x + w - 1, y + 13, bd);
   tri_left(x + 5, y + 4, ink);
   tri_right(x + w - 9, y + 4, ink);
-  char nm[20]; ui_truncate(nm, name && name[0] ? name : "BOX", 16);
+  char nm[20]; ui_truncate(nm, name[0] ? name : "BOX", 16);
   int tw = (int)strlen(nm) * 8;
-  int tx = x + (w - tw) / 2; if (tx < x + 12) tx = x + 12;
+  int tx = lx0 + (lx1 - lx0 - tw) / 2; if (tx < lx0) tx = lx0;
   ui_text(tx, y + 3, ink, nm);
+}
+
+void boxview_banner(const char* name) {
+  assert(BV_WP_W > 24);
+  assert(BV_WP_X >= 0);
+  banner_draw(name ? name : "", BV_WP_X + 12, BV_WP_X + BV_WP_W - 12);
+}
+
+/* Party panel open: the panel hides the left part of the bar, so the label sits right of it. */
+void boxview_banner_right(const char* name, int x0) {
+  assert(x0 >= BV_WP_X && x0 < BV_WP_X + BV_WP_W - 12);
+  banner_draw(name ? name : "", x0, BV_WP_X + BV_WP_W - 10);
 }
 
 /* ---- left PKMN DATA panel ---- */
 static void draw_checker(int x, int y, int w, int h, u16 a, u16 b) {
+  assert(w > 0 && h > 0);
+  assert(x >= 0 && y >= 0);
   for (int j = 0; j < h; j++)
     for (int i = 0; i < w; i++)
       m3_plot(x + i, y + j, (((i >> 3) ^ (j >> 3)) & 1) ? a : b);
@@ -83,6 +131,8 @@ static const char* gender_str(uint8_t g) { return g == 0 ? " M" : g == 1 ? " F" 
 
 /* The hovered mon's 32x32 icon from its OBJ-VRAM tiles, or the "(no art)" tag. */
 static void panel_icon(int icon_slot, int x, int y, bool grey) {
+  assert(icon_slot >= -1 && icon_slot < BV_COLS * BV_ROWS);
+  assert(x >= 0 && y >= 0);
   if (icon_slot >= 0 && boxoam_icons_available())
     boxoam_cell_blit(icon_slot, x, y, 0, 0, UI_SCR_W, UI_SCR_H, grey);
   else
@@ -164,10 +214,14 @@ static void draw_tab(int x, int w, const char* label, bool active, bool dim_labe
 }
 
 void boxview_tab_done(bool active, const char* done_label, bool ready) {
+  assert(!done_label || done_label[0]);
+  assert(!done_label || strlen(done_label) < 16);    /* tpick_done_label's buffer */
   draw_tab(169, 71, done_label ? done_label : "DONE", active, !ready);
 }
 
 void boxview_tabs(int focus, const char* done_label, bool ready) {
+  assert(focus >= -1 && focus <= 1);
+  assert(!done_label || done_label[0]);
   draw_tab(0, 77, "PKMN DATA", false, false);               /* never focused */
   draw_tab(77, 92, "PARTY", focus == 0, false);
   boxview_tab_done(focus == 1, done_label, ready);
@@ -175,6 +229,8 @@ void boxview_tabs(int focus, const char* done_label, bool ready) {
 
 void boxview_trade_panel(const PkMon* p, int icon_slot, const char* owner, int order,
                          const char* pair_label) {
+  assert(order >= 0 && order <= 8);
+  assert(icon_slot >= -1 && icon_slot < BV_COLS * BV_ROWS);
   ui_panel(0, 12, BV_PANEL_W, 148, UI_PANEL, UI_BORDER);
   char hdr[20]; ui_truncate(hdr, owner ? owner : "", 12);
   ui_ptext_fit(4, 14, 68, UI_TITLE, hdr);
@@ -207,6 +263,8 @@ void boxview_trade_panel(const PkMon* p, int icon_slot, const char* owner, int o
 #define MENU_ROW_W (MENU_W - MENU_PAD - 2 - 4)
 
 void boxview_menu(const char* title, const char* const rows[], const bool enabled[], int n, int sel) {
+  assert(rows && enabled);
+  assert(sel >= 0 && sel < 7);
   if (n < 1 || n > 6) return;
   int mh = MENU_HEAD + n * MENU_ROW_H + MENU_FOOT;
   int my = (UI_SCR_H - mh) / 2;
@@ -227,6 +285,8 @@ void boxview_menu(const char* title, const char* const rows[], const bool enable
  * (our 5x7 face, our colours) where the icon sprite does not exist. Eggs never have an
  * icon blob, so they always get the EGG chip. */
 void boxview_cells_artless(const PkMon box[30]) {
+  assert(box);
+  assert(BV_COLS * BV_ROWS == 30);
   const bool art = boxoam_icons_available();
   for (int i = 0; i < BV_COLS * BV_ROWS; i++) {
     if (!box[i].species) continue;
@@ -241,6 +301,8 @@ void boxview_cells_artless(const PkMon box[30]) {
 /* adapted from PokeDNA pdna_box.c era_cell_mark L2478-2488: the pad sits in the cell's
  * bottom-right corner, the one spot no neighbouring 32x32 icon reaches. */
 void boxview_cell_mark(int x, int y, int digit) {
+  assert(x >= 0 && y >= 0);
+  assert(digit >= 0 && digit <= 9);
   if (digit < 1 || digit > 9) return;
   int cx = x + (BV_CELL_W - 8), cy = y + (BV_CELL_H - 9);
   char s[2] = { (char)('0' + digit), 0 };

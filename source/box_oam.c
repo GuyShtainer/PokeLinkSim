@@ -16,6 +16,7 @@
  * below (ported from PokeDNA), so navigation still reads.
  */
 #include <tonc.h>
+#include <assert.h>
 #include "box_oam.h"
 #include "mon_icons_oam.h"
 
@@ -75,6 +76,8 @@ static void upload_tiles(int tid, const void* src, int bytes) {
 }
 
 static void strip_reset(void) {
+  assert(sizeof s_covered == 30 && sizeof s_bstate == 30);
+  assert(sizeof s_strip_reuse == 5);
   for (int s = 0; s < 30; s++) { s_covered[s] = 0; s_bstate[s] = 0; }
   for (int r = 0; r < 5; r++) s_strip_reuse[r] = -1;
   s_strip_extra = -1;
@@ -82,6 +85,8 @@ static void strip_reset(void) {
 
 /* Upload grid slot s's OWN mon icon (current bob frame) into its tile range. */
 static void upload_slot(int s) {
+  assert(s >= 0 && s < 30);
+  assert(s_frame == 0 || s_frame == 1);
   const uint8_t* tiles; int bank;
   if (mon_icon_oam_for_form_frame(s_species[s], 0, (uint8_t)s_frame, &tiles, &bank))
     upload_tiles(TID_ICON0 + s * MON_ICON_OAM_TILES, tiles,
@@ -188,6 +193,8 @@ void boxoam_resume(void)  { REG_DISPCNT |= DCNT_OBJ | DCNT_OBJ_1D; }
 
 /* (re)place grid slot s's icon sprite at its cell (incl. the current bob offset). */
 static void place_grid_slot(int s) {
+  assert(s >= 0 && s < 30);
+  assert(s_bob == 0 || s_bob == 1);
   int x = GRID_X + (s % COLS) * CELL_W;
   int y = GRID_Y + (s / COLS) * CELL_H + s_bob;
   obj_set_attr(oe(OE_ICON0 + s),
@@ -198,12 +205,14 @@ static void place_grid_slot(int s) {
 }
 
 void boxoam_load_box(const PkMon box[30]) {
+  assert(box);
+  assert(sizeof s_occupied == 30);
   s_frame = 0;                                       /* a fresh box always shows frame 0 */
   strip_reset();                                     /* a flip starts from an uncovered grid */
   for (int s = 0; s < 30; s++) {
     const uint8_t* tiles; int bank;
     /* form 0: PokeLinkSim's PkMon doesn't track Unown form -> all Unown share one icon */
-    if (box[s].species &&
+    if (box[s].species && !box[s].isEgg && !box[s].isBadEgg &&
         mon_icon_oam_for_form_frame(box[s].species, 0, 0, &tiles, &bank)) {
       upload_tiles(TID_ICON0 + s * MON_ICON_OAM_TILES, tiles,
                    MON_ICON_OAM_TILES * MON_ICON_OAM_TILE_BYTES);
@@ -254,6 +263,8 @@ static void grid_tip(int cur, int* tx, int* ty) {
 }
 
 void boxoam_cursor_xy(int tip_x, int tip_y) {
+  assert(tip_x > -64 && tip_x < 304);                /* a sane on-screen tip, sprite-wrap safe */
+  assert(tip_y > -64 && tip_y < 224);
   int hx = tip_x - tip_dx(), hy = tip_y - tip_dy();
   obj_set_attr(oe(OE_HAND),
                ATTR0_SQUARE | ATTR0_4BPP | (hy & ATTR0_Y_MASK),
@@ -261,7 +272,10 @@ void boxoam_cursor_xy(int tip_x, int tip_y) {
                ATTR2_ID(TID_HAND) | ATTR2_PRIO(0) | ATTR2_PALBANK(PB_HAND));
 }
 
-void boxoam_cursor_hide(void) { hide(OE_HAND); }
+void boxoam_cursor_hide(void) {
+  assert(OE_HAND < OE_COUNT);
+  hide(OE_HAND);
+}
 
 void boxoam_cursor(int cur, bool on_title) {
   int tx, ty;
@@ -302,6 +316,7 @@ void boxoam_commit(void) {
 
 /* Any icon art at all? (compiled blob or, from L4, a registered ROM.) Probed once. */
 bool boxoam_icons_available(void) {
+  assert(s_icons >= -1 && s_icons <= 1);
   if (s_icons < 0) {
     const uint8_t* t; int b;
     s_icons = mon_icon_oam_for_form_frame(1, 0, 0, &t, &b) ? 1 : 0;
@@ -312,6 +327,7 @@ bool boxoam_icons_available(void) {
 /* Hide every grid cell the panel [x0,x1) covers; lend one covered cell per grid row to
  * party tiles 1..5 and one extra (the second hit anywhere) to the offset tile. */
 void boxoam_strip_open(int x0, int x1) {
+  assert(x0 >= 0 && x1 <= 240);
   if (x0 >= x1) return;
   strip_reset();
   for (int s = 0; s < 30; s++) {
@@ -327,6 +343,8 @@ void boxoam_strip_open(int x0, int x1) {
 
 /* Load party mon `p`'s icon into the lent slot `s` (hidden OBJ; shown through the blit). */
 static void strip_put(int s, const PkMon* p) {
+  assert(s >= -1 && s < 30);                         /* -1 = no slot was lent */
+  assert(s < 0 || s_covered[s]);                     /* only a covered cell is lent */
   if (s < 0 || s >= 30) return;
   s_bstate[s] = 2;
   if (!p || !p->species || p->isEgg || p->isBadEgg) return;
@@ -340,22 +358,30 @@ static void strip_put(int s, const PkMon* p) {
 
 void boxoam_strip_slot(int row, int x, int y, const PkMon* p) {
   (void)x; (void)y;                          /* the lent OBJ stays hidden; the tile bitmap shows it */
+  assert(row >= 0 && row < 5);
+  assert(p);
   if (row < 0 || row >= 5) return;
   strip_put(s_strip_reuse[row], p);
 }
 
 void boxoam_strip_slot1(int x, int y, const PkMon* p) {
   (void)x; (void)y;
+  assert(p);
+  assert(s_strip_extra < 30);
   strip_put(s_strip_extra, p);
 }
 
 int boxoam_strip_cell(int party_idx) {
+  assert(party_idx >= -1 && party_idx <= 5);
+  assert(s_strip_extra < 30);
   if (party_idx < 0 || party_idx > 5) return -1;
   int s = (party_idx == 0) ? s_strip_extra : s_strip_reuse[party_idx - 1];
   return (s >= 0 && s_bstate[s] == 1) ? s : -1;
 }
 
 void boxoam_strip_close(void) {
+  assert(s_strip_extra < 30);
+  assert(sizeof s_covered == 30);
   for (int s = 0; s < 30; s++) {
     if (!s_covered[s]) continue;
     s_covered[s] = 0; s_bstate[s] = 0;
@@ -371,12 +397,16 @@ static uint16_t grey_px(uint16_t p) {
   int r = p & 31, g = (p >> 5) & 31, b = (p >> 10) & 31;
   int lum = (r * 77 + g * 150 + b * 29) >> 8;
   lum = (lum * 5) >> 3;
+  assert(lum >= 0 && lum <= 31);
+  assert(lum <= ((r * 77 + g * 150 + b * 29) >> 8));   /* dimming never brightens */
   return (uint16_t)(lum | (lum << 5) | (lum << 10));
 }
 
 /* One 8x8 4bpp tile row-by-row into Mode 3, clipped. */
 static void blit_tile(const uint8_t* t, const uint16_t* pal, int ox, int oy,
                       int cx0, int cy0, int cx1, int cy1, bool grey) {
+  assert(t && pal);
+  assert(cx0 <= cx1 && cy0 <= cy1);
   for (int ry = 0; ry < 8; ry++) {
     int py = oy + ry;
     if (py < cy0 || py >= cy1 || py < 0 || py >= 160) continue;
@@ -394,6 +424,8 @@ static void blit_tile(const uint8_t* t, const uint16_t* pal, int ox, int oy,
 }
 
 void boxoam_cell_blit(int slot, int x, int y, int cx0, int cy0, int cx1, int cy1, bool grey) {
+  assert(cx0 <= cx1 && cy0 <= cy1);
+  assert(slot < 30 && s_bstate[slot < 0 ? 0 : slot] <= 2);
   if (slot < 0 || slot >= 30) return;
   bool borrowed = (s_bstate[slot] == 1);
   if (s_bstate[slot] == 2 || (!borrowed && !s_occupied[slot])) return;   /* nothing valid in those tiles */

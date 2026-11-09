@@ -29,6 +29,10 @@ void boxview_wallpaper(int wp);
 
 /* The tan ◄ box-name ► banner across the top of the grid region. */
 void boxview_banner(const char* name);
+/* Same bar for an open party panel: the label is centred right of x0 (panel edge). */
+void boxview_banner_right(const char* name, int x0);
+/* Repaint rect (x,y,w,h) of the backdrop (UI_BG + the wallpaper under it) without a full redraw. */
+void boxview_backdrop_rect(int wp, int x, int y, int w, int h);
 
 /* The left PKMN DATA panel: owner, the hovered mon's icon, No./name/Lv/gender/item.
  * p NULL/empty -> "(empty)". When `show_team` (the mix picker), also shows the N/6

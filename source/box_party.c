@@ -215,3 +215,24 @@ void boxparty_draw(const PkMon pty[6], const uint8_t ord[6], int sel) {
   for (int i = 0; i < 6; i++) draw_slot(i, &pty[i], ord[i], sel == i);
   draw_cancel(sel == BP_CANCEL);
 }
+
+/* Repaint tile i and, in the column, the tile below it: that tile's icon overhangs 8 px
+ * up into tile i, so drawing tile i alone would erase the overhang (full-draw order). */
+static void redraw_tile(const PkMon pty[6], const uint8_t ord[6], int i, int sel) {
+  assert(i >= 0 && i < 6);
+  assert(pty && ord);
+  draw_slot(i, &pty[i], ord[i], sel == i);
+  if (i >= 1 && i < 5) draw_slot(i + 1, &pty[i + 1], ord[i + 1], sel == i + 1);
+}
+
+void boxparty_draw_sel(const PkMon pty[6], const uint8_t ord[6], int old_sel, int new_sel) {
+  assert(pty && ord);
+  assert(old_sel >= -1 && old_sel <= BP_CANCEL && new_sel >= -1 && new_sel <= BP_CANCEL);
+  if (old_sel == new_sel) return;
+  for (int k = 0; k < 2; k++) {
+    int s = k ? new_sel : old_sel;
+    if (s < 0) continue;
+    if (s == BP_CANCEL) draw_cancel(new_sel == BP_CANCEL);
+    else redraw_tile(pty, ord, s, new_sel);
+  }
+}
