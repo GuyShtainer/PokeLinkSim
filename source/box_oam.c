@@ -21,6 +21,8 @@
 #include "box_oam.h"
 #include "rom_art.h"
 #include "rom_mon.h"          /* ROM_MON_OFF_NONE */
+#include "ui.h"               /* UI_OK */
+#include "ui_font.h"          /* the 5x7 digit bits for the pick badge */
 
 /* grid geometry -- MUST match the box view in main.c */
 #define COLS    6
@@ -39,10 +41,13 @@
 #define ICON_TILES  16                  /* 4bpp tiles per 32x32 icon             */
 #define ICON_BYTES  (ICON_TILES * 32)
 #define TID_MARK    1008                /* "picked" mark (1 tile, procedural)    */
+#define TID_BADGE   1008                /* trade pick badges: 8 x 2 tiles 1008..1023 (shares the mark's
+                                         * tile -- the mix picker never shows badges, nor the trade grid marks) */
 
 /* OBJ palette banks */
 #define PB_ICON_BANKS 3                 /* ROM icon palettes 0..2 (rom_mon's three)  */
 #define PB_HAND     13                  /* cursor hand                            */
+#define PB_BADGE    14                  /* trade pick badge: 1 = UI_OK fill, 2 = black */
 #define PB_MARK     15                  /* "picked" mark colour                  */
 
 /* OAM entry assignment */
@@ -50,7 +55,9 @@
 #define OE_HAND     30                  /* cursor hand                            */
 #define OE_MARK0    31                  /* 31..36 "picked" marks (<=6 picks)      */
 #define OE_MARKN    6
-#define OE_COUNT    (OE_MARK0 + OE_MARKN)
+#define OE_BADGE0   37                  /* 37..44 trade pick badges (<=8 picks)   */
+#define OE_BADGEN   8
+#define OE_COUNT    (OE_BADGE0 + OE_BADGEN)
 
 static OBJ_ATTR s_shadow[128];          /* OAM shadow; flushed in vblank          */
 static uint8_t  s_iconbank[30];         /* palette bank per grid slot             */
@@ -314,6 +321,53 @@ void boxoam_marks(const bool picked[30]) {
     m++;
   }
   for (; m < OE_MARKN; m++) hide(OE_MARK0 + m);
+}
+
+/* One pick badge as an 8x16 OBJ (2 tiles at OBJ tile `tid`): the bitmap pad of
+ * boxview_cell_mark -- black 8x9 box, UI_OK 6x7 fill, one 5x7 digit in black -- built row by
+ * row and written with 32-bit stores (a 4bpp row is one word, pixel 0 = low nibble). */
+static void badge_tiles(int tid, int digit) {
+  assert(digit >= 1 && digit <= 9);
+  assert(tid >= 512 && tid + 1 < 1024);
+  const unsigned char* gl = &ui_font_bits[((unsigned)('0' + digit) - 32u) * 8u];
+  volatile uint32_t* dst = (volatile uint32_t*)((uint8_t*)tile_mem_obj[0] + (uint32_t)tid * 32u);
+  for (int py = 0; py < 16; py++) {
+    uint32_t w = 0;
+    if (py <= 8) {
+      for (int px = 0; px < 8; px++) {
+        uint32_t idx = (px == 0 || px == 7 || py == 0 || py == 8) ? 2u : 1u;
+        int r = py - 1, c = px - 2;
+        if (r >= 0 && r < 8 && c >= 0 && c < 8 && ((gl[r] >> c) & 1u)) idx = 2u;
+        w |= idx << (px * 4);
+      }
+    }
+    dst[(py >> 3) * 8 + (py & 7)] = w;               /* tile 0 rows 0..7, tile 1 rows 8..15 */
+  }
+}
+
+/* Pick badges for the trade grid: order[s] 1..8 = cell s's pick number (0 = none). Placed at
+ * the same spot as the bitmap pad (cell bottom-right). Priority 0 puts them above the priority-2
+ * icons whatever the OAM index. Only a cell that draws an icon OBJ gets one (the others keep
+ * the bitmap pad). Hidden with every other OBJ while boxoam_suspend() is in force. */
+void boxoam_badges(const uint8_t order[30]) {
+  assert(order);
+  assert(OE_BADGE0 + OE_BADGEN <= 128);
+  pal_obj_mem[PB_BADGE * 16 + 1] = (uint16_t)UI_OK;
+  pal_obj_mem[PB_BADGE * 16 + 2] = RGB15(0, 0, 0);
+  int m = 0;
+  for (int s = 0; s < 30 && m < OE_BADGEN; s++) {
+    if (order[s] < 1 || order[s] > 9 || !boxoam_slot_has_icon(s) || s_covered[s]) continue;
+    int tid = TID_BADGE + m * 2;
+    badge_tiles(tid, order[s]);
+    int x = GRID_X + (s % COLS) * CELL_W + (CELL_W - 8);
+    int y = GRID_Y + (s / COLS) * CELL_H + (CELL_H - 9);
+    obj_set_attr(oe(OE_BADGE0 + m),
+                 ATTR0_TALL | ATTR0_4BPP | (y & ATTR0_Y_MASK),
+                 ATTR1_SIZE_8 | (x & ATTR1_X_MASK),
+                 ATTR2_ID(tid) | ATTR2_PRIO(0) | ATTR2_PALBANK(PB_BADGE));
+    m++;
+  }
+  for (; m < OE_BADGEN; m++) hide(OE_BADGE0 + m);
 }
 
 void boxoam_commit(void) {

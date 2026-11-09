@@ -1567,12 +1567,16 @@ static bool tp_load_side(TpCtx* c, int side, const char* path, const BrEntry* e,
 static void tp_pads(const TpCtx* c) {
   assert(c);
   assert(c->st.box < G3_TOTAL_BOXES);
+  uint8_t ord[G3_IN_BOX];
   for (int cell = 0; cell < G3_IN_BOX; cell++) {
     int col = cell % BV_COLS, row = cell / BV_COLS;
+    ord[cell] = 0;
     if (c->party_open && col <= 3) continue;
     int o = tpick_order(&c->st, tp_box_loc(&c->st, cell));
+    if (o > 0 && o <= 8) ord[cell] = (uint8_t)o;
     if (o > 0) boxview_cell_mark(BV_GRID_X + col * BV_CELL_W, BV_GRID_Y + row * BV_CELL_H, o);
   }
+  boxoam_badges(ord);                                /* the same picks as OBJs above the ROM icons */
 }
 
 static void tp_panel(const TpCtx* c) {

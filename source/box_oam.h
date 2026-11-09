@@ -31,6 +31,7 @@ void boxoam_set_bob(int dy);                   /* uniform 0/1 px idle bob (call 
 void boxoam_set_frame(int frame);              /* swap to bob frame 0/1 (call from vblank)           */
 void boxoam_cursor(int cur, bool on_title);    /* place/show the cursor hand over cell `cur`         */
 void boxoam_marks(const bool picked[30]);      /* show a "picked" mark on each selected cell (<=6)   */
+void boxoam_badges(const uint8_t order[30]);   /* trade pick badges (OBJ, above the icons): order[s] 1..8, 0 none */
 void boxoam_commit(void);                      /* flush OAM shadow to hardware (once per vblank)     */
 
 /* ---- trade picker additions (adapted from PokeDNA box_oam.c; see box_oam.c) ---- */
