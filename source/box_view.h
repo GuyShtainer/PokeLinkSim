@@ -34,6 +34,30 @@ void boxview_banner(const char* name);
  * p NULL/empty -> "(empty)". When `show_team` (the mix picker), also shows the N/6
  * picked count and an (in team)/(out) line, and greys the icon when not picked; when
  * false (the trade single-pick) those are omitted and the icon is always full-colour. */
-void boxview_panel(const PkMon* p, const char* owner, int nchosen, bool sel_chosen, bool show_team);
+void boxview_panel(const PkMon* p, int icon_slot, const char* owner, int nchosen, bool sel_chosen,
+                   bool show_team);
+/* `icon_slot` = the hovered mon's box_oam grid slot whose OBJ-VRAM tiles are blitted as the
+ * 32x32 icon (no ROM/SD read); < 0 (or no icon art) draws "(no art)". */
+
+/* ---- PC-box trade picker chrome (adapted from PokeDNA pdna_box.c) ---- */
+
+/* Top tab row: PKMN DATA 0-76 (never focused) | PARTY 77-168 | DONE 169-239.
+ * focus -1 none, 0 PARTY, 1 DONE; `ready` dims the DONE label until START is valid. */
+void boxview_tabs(int focus, const char* done_label, bool ready);
+
+/* The trade picker's left panel (owner, checkered icon box, name, Lv + order, held item and,
+ * on side 1, the pairing line). p NULL = "(empty)"; order 0 = not picked; pair_label may be NULL. */
+void boxview_trade_panel(const PkMon* p, int icon_slot, const char* owner, int order,
+                         const char* pair_label);
+
+/* The A-menu popup, fixed at x138: title, n rows (dim when !enabled[i]), row `sel` highlighted. */
+void boxview_menu(const char* title, const char* const rows[], const bool enabled[], int n, int sel);
+
+/* Artless: an original name chip per occupied cell ("EGG" chip for eggs, always). */
+void boxview_cells_artless(const PkMon box[30]);
+
+/* Pick pad (8x9 black, 6x7 green, order digit 1..8) at the bottom-right of the cell whose
+ * top-left is (x,y). Bitmap only -- no OBJ tiles. */
+void boxview_cell_mark(int x, int y, int digit);
 
 #endif /* BOX_VIEW_H */

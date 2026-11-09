@@ -847,7 +847,7 @@ static void box_pick_modal(int s, const char* owner) {
     if (rdr_panel) {
       const PkMon* m = g_boxmons[cur].species ? &g_boxmons[cur] : NULL;
       bool ch = chosen_find(s, TP_PC, (uint8_t)box, (uint8_t)cur) >= 0;
-      boxview_panel(m, owner, g_nchosen[s], ch, true /*show_team*/);
+      boxview_panel(m, cur, owner, g_nchosen[s], ch, true /*show_team*/);
       if (warn) ui_text(4, 150, UI_DANGER, warn);          /* overwrite the panel bottom line */
       rdr_panel = false;
     }
@@ -921,7 +921,7 @@ static int __attribute__((unused)) box_trade_modal(int slot, const char* owner, 
     }
     if (rdr_panel) {
       const PkMon* m = g_boxmons[cur].species ? &g_boxmons[cur] : NULL;
-      boxview_panel(m, owner, 0, true, false /*single pick: no team count*/);
+      boxview_panel(m, cur, owner, 0, true, false /*single pick: no team count*/);
       rdr_panel = false;
     }
     boxoam_cursor(cur, false);
