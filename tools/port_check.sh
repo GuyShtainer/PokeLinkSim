@@ -4,7 +4,7 @@
 # the diff of each row and FAILS when any diff line is not matched by the row's allow-regex
 # (renames / include paths / listed removals). A clean row prints "identical".
 # Usage: tools/port_check.sh        env: PDNA_DIR (default below)
-set -eu
+set -euo pipefail
 
 PDNA_DIR="${PDNA_DIR:-/Users/guyshtainer/VSCodeProjects/gba-toolkit/projects/PokeDNA}"
 PIN="ce6b63d4"
@@ -39,6 +39,11 @@ row() {
   fi
 }
 
+eof() { got=$(wc -l < "$HERE/$1" | tr -d ' '); [ "$got" -eq "$2" ] || { echo "FAIL $1: $got lines, expected $2"; fail=1; }; }
+gap() { f="$1"; shift; for n in "$@"; do l="$(sed -n "${n}p" "$HERE/$f")"
+  printf '%s\n' "$l" | grep -Eq '^$|^#include (<string\.h>|"rom_[a-z0-9_]+\.h")|^/\* ported verbatim from PokeDNA ' \
+  || { echo "FAIL $f L$n not verbatim/whitelisted: $l"; fail=1; }; done; }
+
 # Whole-file ports: line 1 of the destination is the provenance comment.
 row source/rom_map.c        2 562 source/rom_map.c        1 561
 row source/rom_map.h        2 348 source/rom_map.h        1 347
@@ -56,6 +61,13 @@ row source/rom_lz77.c       5  36 source/map_render.c     13  44
 row source/rom_lz77.c      38 137 source/map_render.c     45 144
 row source/rom_lz77.c     139 142 source/map_render.c    202 205
 row source/rom_lz77.c     144 146 source/map_render.c    236 238
+
+eof source/rom_map.c 562; eof source/rom_map.h 348; eof source/rom_mon.c 329; eof source/rom_mon.h 174
+eof source/rom_wallpaper.c 335; eof source/rom_wallpaper.h 211; eof source/rom_hand.c 133; eof source/rom_hand.h 138
+eof source/rom_lz77.c 146
+gap source/rom_map.c 1; gap source/rom_map.h 1; gap source/rom_mon.c 1; gap source/rom_mon.h 1
+gap source/rom_wallpaper.c 1; gap source/rom_wallpaper.h 1; gap source/rom_hand.c 1; gap source/rom_hand.h 1
+gap source/rom_lz77.c 1 2 3 4 37 138 143
 
 echo "port_check: $rows rows, $([ $fail -eq 0 ] && echo clean || echo FAILED)"
 exit $fail
