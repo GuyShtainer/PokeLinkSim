@@ -31,6 +31,22 @@ int main(void) {
   artbuf_give(AB_TEAMPREFS);                             /* double give: harmless */
   CHECK(artbuf_holder() == AB_NONE, "double give leaves it free");
   CHECK(artbuf_take(AB_NONE) == NULL, "AB_NONE cannot take");
+  /* soft hold: a cache holder is stolen from silently; a hard holder never is */
+  uint8_t* c = artbuf_take(AB_WALLPAPER);
+  CHECK(artbuf_cached(AB_WALLPAPER) == c, "cached() returns the arena for its holder");
+  CHECK(artbuf_cached(AB_TEAMPREFS) == NULL, "cached() is NULL for a non-holder");
+  artbuf_soft(AB_TEAMPREFS);
+  CHECK(artbuf_take(AB_ANIM) == NULL, "soft by a non-holder does not soften the hold");
+  artbuf_soft(AB_WALLPAPER);
+  uint32_t e1 = artbuf_epoch;
+  CHECK(artbuf_take(AB_TEAMPREFS) == c && artbuf_holder() == AB_TEAMPREFS, "soft hold is stolen");
+  CHECK(artbuf_epoch == e1 + 1 && artbuf_cached(AB_WALLPAPER) == NULL, "the steal drops the cache");
+  CHECK(artbuf_take(AB_WALLPAPER) == NULL, "the thief's hold is hard");
+  artbuf_give(AB_TEAMPREFS);
+  (void)artbuf_take(AB_WALLPAPER); artbuf_soft(AB_WALLPAPER);
+  (void)artbuf_take(AB_WALLPAPER);                       /* a re-take clears the soft mark */
+  CHECK(artbuf_take(AB_ANIM) == NULL, "re-take by the holder makes the hold hard again");
+  artbuf_give(AB_WALLPAPER);
   printf(g_fail ? "host_artbuf: %d FAILED\n" : "host_artbuf: all passed\n", g_fail);
   return g_fail != 0;
 }

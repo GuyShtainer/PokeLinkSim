@@ -22,5 +22,10 @@ uint8_t* artbuf_take(ArtOwner who);
 /* Release. A give by anyone but the holder is logged and ignored. */
 void artbuf_give(ArtOwner who);
 ArtOwner artbuf_holder(void);
+/* A holder may mark its hold "soft" (a cache): any other owner's take then steals the arena
+ * instead of being refused. artbuf_cached(who) returns the arena only while `who` still holds
+ * it, i.e. nobody stole it since; NULL otherwise. A take by `who` itself clears the soft mark. */
+void     artbuf_soft(ArtOwner who);
+uint8_t* artbuf_cached(ArtOwner who);
 
 #endif /* ARTBUF_H */

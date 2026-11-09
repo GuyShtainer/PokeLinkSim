@@ -42,7 +42,7 @@ static char      s_label[16] = "none";
 /* The read callback (PokeDNA iconrom_fatfs_read): one FIL, f_lseek only when the file
  * pointer is not already there; both the f_read result and br == len are checked. */
 static bool romart_read_cb(void* ctx, uint32_t off, void* dst, uint32_t len) {
-  (void)ctx;
+  (void)ctx; 
   assert(dst != 0);
   if (!s_fil_open || !dst || len == 0) return false;
   UINT br = 0;
@@ -63,6 +63,7 @@ const char* romart_label(void) {
 }
 
 void romart_close(void) {
+  if (artbuf_holder() == AB_WALLPAPER) artbuf_give(AB_WALLPAPER);   /* drop the staged wallpaper */
   if (s_fil_open) { f_close(&s_fil); s_fil_open = false; }
   memset(&s_rc, 0, sizeof s_rc);
   memset(&s_rm, 0, sizeof s_rm);
@@ -246,6 +247,43 @@ static bool wp_paint(const uint8_t* tiles, uint32_t nbytes, const RomWpBase* bs,
   return true;
 }
 
+/* A staged wallpaper stays in the arena (soft-held: any other owner may take it, which just
+ * drops this cache) so clip repaints -- menu close, panel open, summary return -- cost no
+ * SD reads. The header sits in the second half of the arena (the verify scratch `tb`). */
+typedef struct {
+  uint32_t magic, wp, epoch, nbytes;
+  uint16_t pal[ROM_WP_PAL_BANKS][16];
+  RomWpBase bs;
+} WpHdr;
+#define WP_MAGIC 0x57505F43u
+
+static WpHdr* wp_hdr(uint8_t* arena) { return (WpHdr*)(void*)(arena + ROM_WP_TILES_MAX_BYTES); }
+
+/* The arena with `wp` staged, or NULL (grass fallback). Stages and soft-holds on a miss. */
+static uint8_t* wp_acquire(int wp) {
+  uint8_t* arena = artbuf_cached(AB_WALLPAPER);
+  if (arena && wp_hdr(arena)->magic == WP_MAGIC && wp_hdr(arena)->wp == (uint32_t)wp &&
+      wp_hdr(arena)->epoch == artbuf_epoch) return arena;
+  arena = artbuf_take(AB_WALLPAPER);
+  if (!arena) { log_line("wp %d (rom): arena busy, grass fallback", wp); return 0; }
+  wp_hdr(arena)->magic = 0;                                   /* partial stage = no cache */
+  int retries = 0;
+  uint32_t nbytes = 0;
+  uint16_t pal[ROM_WP_PAL_BANKS][16];
+  RomWpBase bs;
+  if (!wp_stage(wp, arena, &nbytes, pal, &bs, &retries)) {
+    log_line("wp %d (rom): unstable/out-of-range after %d re-decodes, grass fallback", wp, retries);
+    artbuf_give(AB_WALLPAPER);
+    return 0;
+  }
+  if (retries) log_line("wp %d (rom): %d re-decodes", wp, retries);
+  WpHdr* h = wp_hdr(arena);
+  memcpy(h->pal, pal, sizeof h->pal);
+  h->bs = bs; h->nbytes = nbytes; h->wp = (uint32_t)wp; h->epoch = artbuf_epoch; h->magic = WP_MAGIC;
+  artbuf_soft(AB_WALLPAPER);
+  return arena;
+}
+
 bool romart_wallpaper_draw(int wp, int x, int y, int w, int h) {
   assert(w >= 0 && h >= 0);
   if (wp < 0 || wp >= ROM_WP_COUNT || s_status != RA_OK || !s_rw.ok) return false;   /* Walda ids -> grass */
@@ -253,16 +291,8 @@ bool romart_wallpaper_draw(int wp, int x, int y, int w, int h) {
   int cx1 = x + w < BV_WP_X + BV_WP_W ? x + w : BV_WP_X + BV_WP_W;
   int cy1 = y + h < BV_WP_Y + BV_WP_H ? y + h : BV_WP_Y + BV_WP_H;
   if (cx0 >= cx1 || cy0 >= cy1) return true;                 /* nothing of the wallpaper in the clip */
-  uint8_t* arena = artbuf_take(AB_WALLPAPER);
-  if (!arena) { log_line("wp %d (rom): arena busy, grass fallback", wp); return false; }
-  int retries = 0;
-  uint32_t nbytes = 0;
-  uint16_t pal[ROM_WP_PAL_BANKS][16];
-  RomWpBase bs;
-  bool ok = wp_stage(wp, arena, &nbytes, pal, &bs, &retries);
-  if (ok) ok = wp_paint(arena, nbytes, &bs, pal, cx0, cy0, cx1, cy1);
-  artbuf_give(AB_WALLPAPER);
-  if (!ok) log_line("wp %d (rom): unstable/out-of-range after %d re-decodes, grass fallback", wp, retries);
-  else if (retries) log_line("wp %d (rom): %d re-decodes", wp, retries);
-  return ok;
+  uint8_t* arena = wp_acquire(wp);
+  if (!arena) return false;
+  const WpHdr* hd = wp_hdr(arena);
+  return wp_paint(arena, hd->nbytes, &hd->bs, hd->pal, cx0, cy0, cx1, cy1);
 }

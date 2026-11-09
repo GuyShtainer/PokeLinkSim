@@ -18,18 +18,26 @@ static uint8_t AB_EWRAM s_artbuf[ARTBUF_BYTES] __attribute__((aligned(4)));
 /* IWRAM .bss, 8 bytes in all (EWRAM has no room to spare). */
 uint32_t artbuf_epoch = 0;
 static ArtOwner s_holder = AB_NONE;
+static uint8_t  s_soft = 0;             /* the holder's hold is a cache: others may steal it */
 
 uint8_t* artbuf_take(ArtOwner who) {
   assert(s_holder >= AB_NONE && s_holder <= AB_ANIM);
   if (who <= AB_NONE || who > AB_ANIM) return 0;      /* a bad owner id never takes */
+  if (s_holder != AB_NONE && s_holder != who && s_soft) {
+    s_holder = AB_NONE;                                /* a cache holder is stolen from silently */
+    s_soft = 0;
+  }
   if (s_holder != AB_NONE && s_holder != who) {
     AB_LOG("artbuf: take by %d refused, held by %d", (int)who, (int)s_holder);
     return 0;
   }
   s_holder = who;
+  s_soft = 0;
   artbuf_epoch++;
   return s_artbuf;
 }
+void artbuf_soft(ArtOwner who) { if (who == s_holder && who != AB_NONE) s_soft = 1; }
+uint8_t* artbuf_cached(ArtOwner who) { return (who != AB_NONE && who == s_holder) ? s_artbuf : 0; }
 
 void artbuf_give(ArtOwner who) {
   assert(s_holder >= AB_NONE && s_holder <= AB_ANIM);
@@ -38,6 +46,7 @@ void artbuf_give(ArtOwner who) {
     return;
   }
   s_holder = AB_NONE;
+  s_soft = 0;
 }
 
 ArtOwner artbuf_holder(void) {
