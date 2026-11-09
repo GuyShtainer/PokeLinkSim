@@ -2039,7 +2039,8 @@ static bool art_rom_try(const char* path) {  /* register path; on failure reopen
   show_msg("Not a supported", "Pokemon ROM");
   ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
   char prev[PATH_MAX];
-  if (config_get_art_rom(prev, sizeof(prev))) romart_open(prev);
+  if (config_get_art_rom(prev, sizeof(prev))) (void)romart_open(prev);   /* prior ROM was valid; a failure leaves the label at missing */
+  else romart_close();                                                   /* nothing registered: label stays none */
   return false;
 }
 

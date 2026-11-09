@@ -71,7 +71,7 @@ row source/ui.c      299 301 source/ui.c     129 131
 row source/ui.c      304 376 source/ui.c     338 410
 row source/ui.c      379 395 source/ui.c     602 618
 # arrow cursor arrays: the weak attribute dropped and the two symbols renamed (definition lines only).
-row source/box_oam.c  106 144 source/art_fallbacks.c 270 308 '(arrow_cursor_pal|arrow_cursor_tiles|hand_oam_pal|hand_oam_cursor_tiles)\['
+row source/box_oam.c  105 143 source/art_fallbacks.c 270 308 '(arrow_cursor_pal|arrow_cursor_tiles|hand_oam_pal|hand_oam_cursor_tiles)\['
 
 eof source/rom_map.c 562; eof source/rom_map.h 348; eof source/rom_mon.c 329; eof source/rom_mon.h 174
 eof source/rom_wallpaper.c 335; eof source/rom_wallpaper.h 211; eof source/rom_hand.c 133; eof source/rom_hand.h 138

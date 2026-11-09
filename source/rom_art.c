@@ -48,8 +48,10 @@ static char      s_label[16] = "none";
 /* The read callback (PokeDNA iconrom_fatfs_read): one FIL, f_lseek only when the file
  * pointer is not already there; both the f_read result and br == len are checked. */
 static bool romart_read_cb(void* ctx, uint32_t off, void* dst, uint32_t len) {
-  (void)ctx; 
+  (void)ctx;
   assert(dst != 0);
+  assert(!s_fil_open || s_fil.cltbl == 0 || s_fil.cltbl == s_cltbl);   /* link map is ours or absent */
+  assert(s_fil_open || s_status != RA_OK);                             /* RA_OK implies the file is open */
   if (!s_fil_open || !dst || len == 0) return false;
   UINT br = 0;
   if (off != (uint32_t)f_tell(&s_fil) && f_lseek(&s_fil, off) != FR_OK) return false;
@@ -57,9 +59,15 @@ static bool romart_read_cb(void* ctx, uint32_t off, void* dst, uint32_t len) {
   return true;
 }
 
-RaStatus romart_status(void) { return s_status; }
+RaStatus romart_status(void) {
+  assert(s_status >= RA_NONE && s_status <= RA_UNSUPPORTED);
+  assert(s_status != RA_OK || s_fil_open);
+  return s_status;
+}
 const char* romart_label(void) {
   assert(s_status >= RA_NONE && s_status <= RA_UNSUPPORTED);
+  assert(s_label[sizeof s_label - 1] == 0);                 /* always NUL-terminated */
+  assert(s_status != RA_OK || s_fil_open);
   switch (s_status) {
     case RA_OK:          return s_label;
     case RA_MISSING:     return "missing";
@@ -69,24 +77,30 @@ const char* romart_label(void) {
 }
 
 void romart_close(void) {
+  assert(s_status >= RA_NONE && s_status <= RA_UNSUPPORTED);
   if (artbuf_holder() == AB_WALLPAPER) artbuf_give(AB_WALLPAPER);   /* drop the staged wallpaper */
-  if (s_fil_open) { f_close(&s_fil); s_fil_open = false; }
+  if (s_fil_open) { (void)f_close(&s_fil); s_fil_open = false; }   /* read-only handle: nothing to flush, a close error is moot */
   memset(&s_rc, 0, sizeof s_rc);
   memset(&s_rm, 0, sizeof s_rm);
   memset(&s_rw, 0, sizeof s_rw);
   memset(&s_rh, 0, sizeof s_rh);
   s_status = RA_NONE;
   strcpy(s_label, "none");
+  assert(!s_fil_open && s_status == RA_NONE);              /* postcondition: fully closed */
 }
 
 static const char* kind_name(RomKind k) {
   static const char* const n[] = { "?", "Emerald", "Ruby", "Sapphire", "FireRed", "LeafGreen" };
   assert((int)k >= 0 && (int)k <= (int)ROM_LEAFGREEN);
-  return ((int)k >= 0 && (int)k <= (int)ROM_LEAFGREEN) ? n[k] : n[0];
+  const char* r = ((int)k >= 0 && (int)k <= (int)ROM_LEAFGREEN) ? n[k] : n[0];
+  assert(r != 0);
+  return r;
 }
 
 /* Open the optional assets and read the whole icon index once. False = no usable icons. */
 static bool open_assets(void) {
+  assert(s_fil_open && s_status == RA_NONE);          /* called mid-open: file open, status not yet OK */
+  assert(sizeof s_off / sizeof s_off[0] == RA_ROWS && sizeof s_palid == RA_ROWS);
   if (!rom_mon_open(&s_rm, &s_rc)) return false;      /* only after rom_open returned true */
   int bad = 0;
   if (!rom_mon_read_tables(&s_rm, s_off, s_palid, s_pals, &bad)) return false;
@@ -100,6 +114,7 @@ static bool open_assets(void) {
 bool romart_open(const char* path) {
   assert(path != 0);
   romart_close();
+  assert(s_status == RA_NONE && !s_fil_open);
   if (!path || !path[0]) return false;
   if (f_open(&s_fil, path, FA_READ) != FR_OK) { s_status = RA_MISSING; log_line("romart: cannot open %s", path); return false; }
   s_fil_open = true;
@@ -108,7 +123,7 @@ bool romart_open(const char* path) {
   if (f_lseek(&s_fil, CREATE_LINKMAP) != FR_OK) {
     s_fil.cltbl = 0;
     log_line("romart: ROM too fragmented for a fast-seek map (%u entries), slow seeks", (unsigned)s_cltbl[0]);
-    f_lseek(&s_fil, 0);
+    (void)f_lseek(&s_fil, 0);                 /* best effort: the next read seeks explicitly anyway */
   }
   if (!rom_open(&s_rc, romart_read_cb, 0, (uint32_t)f_size(&s_fil)) || !open_assets()) {
     log_line("romart: %s is not a supported Pokemon ROM", path);
@@ -117,20 +132,30 @@ bool romart_open(const char* path) {
     return false;
   }
   s_status = RA_OK;
-  sniprintf(s_label, sizeof(s_label), "%s %s%u", kind_name(s_rc.kind), s_rc.code, (unsigned)s_rc.version);
+  assert(s_fil_open);
+  (void)sniprintf(s_label, sizeof(s_label), "%s %s%u", kind_name(s_rc.kind), s_rc.code, (unsigned)s_rc.version);
   return true;
 }
 
-uint8_t* romart_stage(void) { return s_stage; }
+uint8_t* romart_stage(void) {
+  assert(((uintptr_t)s_stage & 3u) == 0);               /* word-aligned for the DMA read path */
+  assert(sizeof s_stage == ROM_MON_ICON_BYTES);
+  return s_stage;
+}
 
 uint32_t romart_icon_offset(uint16_t species, bool egg) {
+  assert(s_status >= RA_NONE && s_status <= RA_UNSUPPORTED);
   if (s_status != RA_OK) return ROM_MON_OFF_NONE;
   if (!egg && (species == 0 || species > 411)) return ROM_MON_OFF_NONE;
   uint16_t row = egg ? RA_EGG_ROW : species;
   assert(row < RA_ROWS);
   return (s_palid[row] < ROM_MON_PALS) ? s_off[row] : ROM_MON_OFF_NONE;
 }
-const uint16_t* romart_icon_pals(void) { return &s_pals[0][0]; }
+const uint16_t* romart_icon_pals(void) {
+  assert(sizeof s_pals == ROM_MON_PALS * 16 * sizeof(uint16_t));
+  assert(((uintptr_t)s_pals & 1u) == 0);
+  return &s_pals[0][0];
+}
 
 bool romart_icon_frame(uint16_t species, bool egg, int* bank) {
   assert(bank != 0);
@@ -144,22 +169,28 @@ bool romart_icon_frame(uint16_t species, bool egg, int* bank) {
   loc.tiles = off; loc.pal = s_palid[row]; loc.ok = 1;
   if (!rom_mon_icon_at(&s_rm, &loc, 0, s_stage)) { log_line("romart: icon %u read failed", (unsigned)row); return false; }
   *bank = s_palid[row];
+  assert(*bank >= 0 && *bank < ROM_MON_PALS);
   return true;
 }
 
 /* ---- the glove (re-anchor from PokeDNA box_oam.c L607-650) ---- */
 static uint8_t hand_px(const uint8_t* buf, int x, int y) {
+  assert(buf != 0);
+  assert(x >= 0 && x < 32 && y >= 0 && y < 32);
   const uint8_t* t = buf + ((y >> 3) * 4 + (x >> 3)) * 32 + (y & 7) * 4;
   uint8_t b = t[(x & 7) >> 1];
   return (uint8_t)((x & 1) ? (b >> 4) : (b & 0x0F));
 }
 static void hand_setpx(uint8_t* buf, int x, int y, uint8_t v) {
+  assert(buf != 0 && v <= 0x0F);
+  assert(x >= 0 && x < 32 && y >= 0 && y < 32);
   uint8_t* b = &buf[((y >> 3) * 4 + (x >> 3)) * 32 + (y & 7) * 4 + ((x & 7) >> 1)];
   *b = (x & 1) ? (uint8_t)((*b & 0x0F) | (v << 4)) : (uint8_t)((*b & 0xF0) | (v & 0x0F));
 }
 /* out(x,y) = in(x+dx, y+dy), 0 past the sheet edge; safe in place (sources lie strictly ahead). */
 static void hand_anchor_shift(uint8_t* buf, int dx, int dy) {
   assert(dx >= 0 && dy >= 0);
+  assert(buf != 0 && dx < 32 && dy < 32);
   for (int y = 0; y < 32; y++)
     for (int x = 0; x < 32; x++)
       hand_setpx(buf, x, y, (x + dx < 32 && y + dy < 32) ? hand_px(buf, x + dx, y + dy) : 0);
@@ -167,7 +198,9 @@ static void hand_anchor_shift(uint8_t* buf, int dx, int dy) {
 
 bool romart_hand(uint8_t dst[512], uint16_t pal[16]) {
   assert(dst != 0 && pal != 0);
+  assert(s_status >= RA_NONE && s_status <= RA_UNSUPPORTED);
   if (s_status != RA_OK || !rom_hand_have(&s_rh)) return false;
+  assert(s_fil_open);
   if (!rom_hand_frame(&s_rh, ROM_HAND_FRAME_CURSOR, dst) || !rom_hand_pal(&s_rh, pal)) {
     log_line("romart: hand read unstable");
     return false;
@@ -180,6 +213,8 @@ bool romart_hand(uint8_t dst[512], uint16_t pal[16]) {
 /* Two independent decodes must agree: map (cmp in the arena front), tiles (ta vs tb), palette
  * (pass 2 lands in tb, whose tile compare is done). Tiles stay resident in ta for the blit. */
 static bool wp_pass_map(int wp, uint8_t* arena, int* retries) {
+  assert(wp >= 0 && wp < ROM_WP_COUNT);
+  assert(arena != 0 && retries != 0);
   for (int a = 0; a < RA_WP_RETRIES; a++) {
     uint16_t* cmp = (uint16_t*)(void*)arena;
     if (rom_wallpaper_map(&s_rw, wp, s_wp_map) && rom_wallpaper_map(&s_rw, wp, cmp) &&
@@ -189,6 +224,8 @@ static bool wp_pass_map(int wp, uint8_t* arena, int* retries) {
   return false;
 }
 static bool wp_pass_tiles(int wp, uint8_t* ta, uint8_t* tb, uint32_t* nbytes, int* retries) {
+  assert(wp >= 0 && wp < ROM_WP_COUNT);
+  assert(ta != 0 && tb != 0 && ta != tb && nbytes != 0 && retries != 0);
   uint32_t na = 0, nb = 0;
   for (int a = 0; a < RA_WP_RETRIES; a++) {
     if (rom_wallpaper_tiles(&s_rw, wp, ta, ROM_WP_TILES_MAX_BYTES, &na) &&
@@ -199,6 +236,8 @@ static bool wp_pass_tiles(int wp, uint8_t* ta, uint8_t* tb, uint32_t* nbytes, in
   return false;
 }
 static bool wp_pass_pal(int wp, uint16_t pal[ROM_WP_PAL_BANKS][16], uint8_t* tb, int* retries) {
+  assert(wp >= 0 && wp < ROM_WP_COUNT);
+  assert(pal != 0 && tb != 0 && retries != 0);
   uint16_t (*pal2)[16] = (uint16_t (*)[16])(void*)tb;
   for (int a = 0; a < RA_WP_RETRIES; a++) {
     if (rom_wallpaper_pal(&s_rw, wp, pal) && rom_wallpaper_pal(&s_rw, wp, pal2) &&
@@ -213,6 +252,8 @@ static bool wp_stage(int wp, uint8_t* arena, uint32_t* tiles_bytes, uint16_t pal
   uint8_t* ta = arena;
   uint8_t* tb = arena + ROM_WP_TILES_MAX_BYTES;
   assert(ROM_WP_TILES_MAX_BYTES * 2 <= ARTBUF_BYTES);
+  assert(wp >= 0 && wp < ROM_WP_COUNT);
+  assert(arena != 0 && tiles_bytes != 0 && pal != 0 && bs != 0 && retries != 0);
   if (!wp_pass_map(wp, arena, retries)) return false;
   if (!wp_pass_tiles(wp, ta, tb, tiles_bytes, retries)) return false;
   if (!rom_wallpaper_base(&s_rw, wp, *tiles_bytes, bs)) return false;
@@ -223,6 +264,8 @@ static bool wp_stage(int wp, uint8_t* arena, uint32_t* tiles_bytes, uint16_t pal
 static bool wp_cell(const uint8_t* tiles, uint32_t nbytes, const RomWpBase* bs,
                     const uint16_t pal[ROM_WP_PAL_BANKS][16], uint16_t e, int tx, int ty, int32_t* last_key) {
   assert(last_key != 0);
+  assert(tiles != 0 && bs != 0 && pal != 0);
+  assert(tx >= 0 && tx < 20 && ty >= 0 && ty < 18);
   int32_t key = (int32_t)rom_wallpaper_cell_key(bs, e, tx, ty);
   if (key == *last_key) return true;
   if (!rom_wallpaper_expand_cell(tiles, nbytes, e, tx, ty, bs, pal, s_wp_tile)) return false;
@@ -235,6 +278,7 @@ static bool wp_cell(const uint8_t* tiles, uint32_t nbytes, const RomWpBase* bs,
 /* Blit one staged tile to (bx,by), rows x cols pixels, clipped to the rect [cx0,cx1) x [cy0,cy1). */
 static void wp_blit(int bx, int by, int cx0, int cy0, int cx1, int cy1) {
   assert(cx0 <= cx1 && cy0 <= cy1);
+  assert(cx0 >= 0 && cx1 <= 240 && cy0 >= 0 && cy1 <= 160);       /* inside the Mode-3 frame */
   for (int j = 0; j < 8; j++) {
     int py = by + j;
     if (py < cy0 || py >= cy1) continue;
@@ -247,6 +291,8 @@ static void wp_blit(int bx, int by, int cx0, int cy0, int cx1, int cy1) {
 
 static bool wp_paint(const uint8_t* tiles, uint32_t nbytes, const RomWpBase* bs,
                      const uint16_t pal[ROM_WP_PAL_BANKS][16], int cx0, int cy0, int cx1, int cy1) {
+  assert(tiles != 0 && bs != 0 && pal != 0);
+  assert(cx0 <= cx1 && cy0 <= cy1);
   int32_t last_key = -1;
   for (int ty = 0; ty < 18; ty++)
     for (int tx = 0; tx < 20; tx++) {
@@ -268,10 +314,16 @@ typedef struct {
 } WpHdr;
 #define WP_MAGIC 0x57505F43u
 
-static WpHdr* wp_hdr(uint8_t* arena) { return (WpHdr*)(void*)(arena + ROM_WP_TILES_MAX_BYTES); }
+static WpHdr* wp_hdr(uint8_t* arena) {
+  assert(arena != 0);
+  assert(((uintptr_t)arena & 3u) == 0);                 /* the header is word-accessed */
+  return (WpHdr*)(void*)(arena + ROM_WP_TILES_MAX_BYTES);
+}
 
 /* The arena with `wp` staged, or NULL (grass fallback). Stages and soft-holds on a miss. */
 static uint8_t* wp_acquire(int wp) {
+  assert(wp >= 0 && wp < ROM_WP_COUNT);
+  assert(s_status == RA_OK && s_rw.ok);
   uint8_t* arena = artbuf_cached(AB_WALLPAPER);
   if (arena && wp_hdr(arena)->magic == WP_MAGIC && wp_hdr(arena)->wp == (uint32_t)wp &&
       wp_hdr(arena)->epoch == artbuf_epoch) return arena;
@@ -297,6 +349,8 @@ static uint8_t* wp_acquire(int wp) {
 
 bool romart_wallpaper_draw(int wp, int x, int y, int w, int h) {
   assert(w >= 0 && h >= 0);
+  assert(s_status >= RA_NONE && s_status <= RA_UNSUPPORTED);
+  assert(!s_rw.ok || s_fil_open);                       /* wallpaper data implies an open ROM */
   if (wp < 0 || wp >= ROM_WP_COUNT || s_status != RA_OK || !s_rw.ok) return false;   /* Walda ids -> grass */
   int cx0 = x > BV_WP_X ? x : BV_WP_X, cy0 = y > BV_WP_Y ? y : BV_WP_Y;
   int cx1 = x + w < BV_WP_X + BV_WP_W ? x + w : BV_WP_X + BV_WP_W;
