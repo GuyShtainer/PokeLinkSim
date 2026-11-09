@@ -2425,11 +2425,6 @@ int main(void) {
   config_load(CONFIG_PATH);
   ui_set_palette((Palette)config_get_theme());     /* match the main app's look */
   ui_set_style((Style)config_get_style());
-  {
-    char ar[PATH_MAX];
-    if (config_get_art_rom(ar, sizeof(ar)) && !romart_open(ar))
-      log_line("art rom %s: not usable, running artless", ar);
-  }
   tp_init(PREFS_PATH);
 
   if (active_flashcart != EZ_FLASH_OMEGA) {         /* writes -> Omega-only (rule #4) */

@@ -77,7 +77,6 @@ void romart_close(void) {
   memset(&s_rh, 0, sizeof s_rh);
   s_status = RA_NONE;
   strcpy(s_label, "none");
-  boxoam_probe_reset();                 /* the icon-availability cache must not outlive the ROM */
 }
 
 static const char* kind_name(RomKind k) {
@@ -119,7 +118,6 @@ bool romart_open(const char* path) {
   }
   s_status = RA_OK;
   sniprintf(s_label, sizeof(s_label), "%s %s%u", kind_name(s_rc.kind), s_rc.code, (unsigned)s_rc.version);
-  boxoam_probe_reset();
   return true;
 }
 

@@ -58,7 +58,6 @@ static uint8_t  s_occupied[30];         /* 1 if slot has an icon                
 static uint16_t s_species[30];          /* species per slot (re-read after a party-panel lend); bit 15 = egg */
 static int      s_bob = 0;              /* current unison Y-bob offset (0/1)      */
 static bool     s_hand_art = false;     /* glove art present (else the arrow)     */
-static int8_t   s_icons = -1;           /* icon art probe: -1 unknown, 0 no, 1 yes */
 static uint8_t  s_covered[30];          /* grid slot hidden by the party panel    */
 static uint8_t  s_bstate[30];           /* 0 own, 1 party icon borrowed, 2 borrowed but empty */
 static uint8_t  s_bbank[30];            /* palette bank of a borrowed party icon  */
@@ -326,15 +325,6 @@ void boxoam_commit(void) {
  * boxoam_icon_blit_clip, boxoam_strip_open/slot/slot1/close): PokeDNA re-fetches an
  * icon through icon_tiles() on every blit; PokeLinkSim reads the tiles it already
  * uploaded to OBJ VRAM, so a blit costs no ROM or SD read. */
-
-/* Any icon art at all? (compiled blob or, from L4, a registered ROM.) Probed once. */
-bool boxoam_icons_available(void) {
-  assert(s_icons >= -1 && s_icons <= 1);
-  if (s_icons < 0) s_icons = (romart_status() == RA_OK) ? 1 : 0;
-  return s_icons == 1;
-}
-
-void boxoam_probe_reset(void) { s_icons = -1; }
 
 bool boxoam_slot_has_icon(int slot) {
   assert(slot >= -1 && slot < 30);

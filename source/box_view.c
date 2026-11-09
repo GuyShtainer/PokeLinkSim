@@ -12,7 +12,7 @@
 #include "box_view.h"
 #include "ui.h"
 #include "data_tables.h"   /* pk_species_name / pk_item_name / pk_national_no */
-#include "box_oam.h"       /* boxoam_cell_blit / boxoam_icons_available */
+#include "box_oam.h"       /* boxoam_cell_blit */
 #include "rom_art.h"       /* romart_wallpaper_draw */
 
 /* filled rectangle helper (tonc m3_rect fills [l,r)x[t,b)) */
