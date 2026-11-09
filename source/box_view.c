@@ -137,10 +137,14 @@ static void draw_tab(int x, int w, const char* label, bool active, bool dim_labe
   ui_text(tx, 2, ink, label);
 }
 
+void boxview_tab_done(bool active, const char* done_label, bool ready) {
+  draw_tab(169, 71, done_label ? done_label : "DONE", active, !ready);
+}
+
 void boxview_tabs(int focus, const char* done_label, bool ready) {
   draw_tab(0, 77, "PKMN DATA", false, false);               /* never focused */
   draw_tab(77, 92, "PARTY", focus == 0, false);
-  draw_tab(169, 71, done_label ? done_label : "DONE", focus == 1, !ready);
+  boxview_tab_done(focus == 1, done_label, ready);
 }
 
 void boxview_trade_panel(const PkMon* p, int icon_slot, const char* owner, int order,

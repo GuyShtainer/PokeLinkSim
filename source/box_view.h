@@ -44,6 +44,8 @@ void boxview_panel(const PkMon* p, int icon_slot, const char* owner, int nchosen
 /* Top tab row: PKMN DATA 0-76 (never focused) | PARTY 77-168 | DONE 169-239.
  * focus -1 none, 0 PARTY, 1 DONE; `ready` dims the DONE label until START is valid. */
 void boxview_tabs(int focus, const char* done_label, bool ready);
+/* Just the DONE tab (redrawn after the party panel, which overlaps its left edge). */
+void boxview_tab_done(bool active, const char* done_label, bool ready);
 
 /* The trade picker's left panel (owner, checkered icon box, name, Lv + order, held item and,
  * on side 1, the pairing line). p NULL = "(empty)"; order 0 = not picked; pair_label may be NULL. */
