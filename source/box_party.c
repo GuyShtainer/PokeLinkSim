@@ -15,6 +15,7 @@
 #include <assert.h>
 #include "box_party.h"
 #include "box_oam.h"
+#include "rom_art.h"
 #include "box_view.h"
 #include "ui.h"
 #include "data_tables.h"
@@ -201,8 +202,21 @@ void boxparty_open(const PkMon pty[6]) {
   assert(pty);
   assert(OCCLUDE_X1 > BP_PANEL_X0);
   boxoam_strip_open(BP_PANEL_X0, OCCLUDE_X1);
-  boxoam_strip_slot1(0, 0, &pty[0]);
-  for (int i = 1; i < 6; i++) boxoam_strip_slot(i - 1, 0, 0, &pty[i]);
+  /* Load the six icons in ascending ROM-file order: a forward seek continues from the current
+   * FAT cluster, a backward one re-walks the chain from the file start (7+ FAT sector reads). */
+  uint32_t key[6];
+  int ord[6];
+  for (int i = 0; i < 6; i++) {
+    key[i] = romart_icon_offset(pty[i].species, pty[i].isEgg || pty[i].isBadEgg);
+    int j = i;
+    while (j > 0 && key[ord[j - 1]] > key[i]) { ord[j] = ord[j - 1]; j--; }
+    ord[j] = i;
+  }
+  for (int k = 0; k < 6; k++) {
+    int i = ord[k];
+    if (i == 0) boxoam_strip_slot1(0, 0, &pty[0]);
+    else        boxoam_strip_slot(i - 1, 0, 0, &pty[i]);
+  }
 }
 
 void boxparty_close(void) { boxoam_strip_close(); }
