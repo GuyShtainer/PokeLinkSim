@@ -556,6 +556,31 @@ static void test_trade_apply(void) {
 /* Full cross-game swap (Emerald <-> Ruby) on real saves: extract a mon from each,
  * place the other's into party slot 0, apply genuine receive effects, and confirm
  * BOTH saves still fully validate and the mons actually crossed over. */
+/* Regression: an Emerald save whose SaveBlock2 tail (0xF24..0xF2B, Battle Frontier
+ * data) is non-zero must still detect as Emerald (it was checked at FRLG's 0xF24). */
+static void test_trade_detect_emerald_tail(void) {
+  static uint8_t buf[G3_SAVE_FILE_SIZE];
+  static uint8_t sb1[G3_SAVEBLOCK1_BYTES];
+  FILE* f = fopen("fixtures/POKEMON_EMER_BPEE00.sav", "rb");
+  if (!f) { printf("  (emerald fixture absent)\n"); return; }
+  size_t n = fread(buf, 1, sizeof(buf), f);
+  fclose(f);
+  Gen3SaveInfo info;
+  assert(gen3_parse(buf, (uint32_t)n, &info) && info.sb1_ok);
+  int slot = info.slot;
+  assert(gen3_read_saveblock1(buf, slot, sb1) == G3_SAVEBLOCK1_BYTES);
+  int s = gen3_find_section(buf, slot, G3_SID_SAVEBLOCK2);
+  assert(s >= 0);
+  uint8_t* sec = buf + (uint32_t)slot * G3_SLOT_BYTES + (uint32_t)s * G3_SECTOR_SIZE;
+  static const uint8_t tail[8] = {0x02, 0x04, 0x00, 0xFC, 0xFC, 0x00, 0x03, 0x00};
+  memcpy(sec + 0x0F24, tail, sizeof(tail));          /* bytes seen on a real cart save */
+  uint16_t cs = gen3_checksum(sec, 0x0F2C);
+  sec[G3_OFF_CHECKSUM] = (uint8_t)cs; sec[G3_OFF_CHECKSUM + 1] = (uint8_t)(cs >> 8);
+  assert(!gen3_section_checksum_ok(buf, slot, G3_SID_SAVEBLOCK2, 0x0F24));
+  assert(trade_detect_game(buf, slot, sb1) == TG_EMERALD);
+  printf("  trade detect: Emerald with a non-zero SaveBlock2 tail OK\n");
+}
+
 static void test_trade_swap(void) {
   static uint8_t bufA[G3_SAVE_FILE_SIZE], bufB[G3_SAVE_FILE_SIZE];
   static uint8_t sb1[G3_SAVEBLOCK1_BYTES];
@@ -1214,6 +1239,7 @@ int main(void) {
   test_team_prefs();
   test_fixtures();
   test_trade_apply();
+  test_trade_detect_emerald_tail();
   test_trade_swap();
   test_trade_box();
   test_trade_multi();

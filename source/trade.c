@@ -91,10 +91,11 @@ TradeGame trade_detect_game(const uint8_t* save, int slot, const uint8_t* sb1) {
   PkMon tmp[6];
   pk_read_party_auto(sb1, tmp, &is_frlg);
   if (is_frlg) return TG_FRLG;                                  /* FRLG party @ 0x34 */
-  /* RSE: RS validates section-0's checksum at SaveBlock2 size 0x890; Emerald only
-   * from ~0xEFC, so 0x890 distinguishes them (FRLG already excluded). */
+  /* RSE: the game checksums SaveBlock2 over sizeof(SaveBlock2): RS 0x890, Emerald
+   * 0xF2C (FRLG's is 0xF24 -- NOT Emerald's: a save with Battle Frontier data in
+   * 0xF24..0xF2B fails a 0xF24 check and was hidden from the trade picker). */
   if (gen3_section_checksum_ok(save, slot, G3_SID_SAVEBLOCK2, 0x0890)) return TG_RS;
-  if (gen3_section_checksum_ok(save, slot, G3_SID_SAVEBLOCK2, 0x0F24)) return TG_EMERALD;
+  if (gen3_section_checksum_ok(save, slot, G3_SID_SAVEBLOCK2, 0x0F2C)) return TG_EMERALD;
   return TG_UNKNOWN;
 }
 
