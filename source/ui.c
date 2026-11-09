@@ -1,5 +1,7 @@
 #include "ui.h"
 #include <string.h>
+#include "ui_font.h"   /* our proportional 5x7 face (ported from PokeDNA) */
+#include "ui_ascii.h"  /* UTF-8 collapse shared by pnext() below */
 
 /* libtonc's RGB15() is an INLINE function, so it can't initialise a const table.
  * C15 is the same BGR555 pack as a constant expression (channels are disjoint
@@ -291,4 +293,103 @@ void ui_truncate(char* out, const char* in, int max_cols) {
     out[o++] = '~';
   }
   out[o] = 0;
+}
+
+/* ported verbatim from PokeDNA source/ui.c L129-131 @ce6b63d4; removed: nothing; renamed: nothing */
+void ui_fill_rect(int x, int y, int w, int h, u16 color) {
+  m3_rect(x, y, x + w, y + h, color);
+}
+
+/* ported verbatim from PokeDNA source/ui.c L338-410 @ce6b63d4; removed: nothing; renamed: nothing (UI_SCR_W/H come from ui.h) */
+#define PGLYPH(c) (&ui_font_bits[((unsigned)(c) - 32) * 8])
+#define PADV(c)   (ui_font_w[(unsigned)(c) - 32])
+
+/* Map any byte onto a drawable glyph. Gen-3 name tables are plain ASCII once
+ * decoded, but a corrupt save can hand us anything, and drawing a random 8 KB
+ * past the table would be a lot worse than printing '?'. */
+static inline unsigned pchar(unsigned char c) {
+  return (c >= 32 && c <= 127) ? c : (unsigned)'?';
+}
+
+/* Next glyph, advancing `*ps` past the bytes it consumed. BACKLOG #222: this walk moved
+ * to source/ui_ascii.c (ui_ascii_next, pure C, no tonc headers) so the exact same
+ * collapse also backs the bounded ui_text()/ui_text_sel() above -- one definition, not
+ * two that could drift. See ui_ascii.h for the full contract. */
+static unsigned pnext(const char** ps) {
+  return ui_ascii_next(ps);
+}
+
+int ui_ptext_w(const char* s) {
+  int w = 0;
+  while (*s) w += PADV(pnext(&s));
+  return w;
+}
+
+int ui_ptext(int x, int y, u16 ink, const char* s) {
+  while (*s) {
+    unsigned c = pnext(&s);
+    const unsigned char* gl = PGLYPH(c);
+    for (int r = 0; r < 8; r++) {
+      int py = y + r;
+      if ((unsigned)py >= (unsigned)UI_SCR_H) continue;
+      unsigned bits = gl[r];
+      u16* row = &vid_mem[py * UI_SCR_W];
+      while (bits) {
+        int col = 0;
+        while (!((bits >> col) & 1u)) col++;      /* lowest set bit = leftmost ink */
+        bits &= ~(1u << col);
+        int px = x + col;
+        if ((unsigned)px < (unsigned)UI_SCR_W) row[px] = ink;
+      }
+    }
+    x += PADV(c);
+  }
+  return x;
+}
+
+int ui_ptext_fit(int x, int y, int maxw, u16 ink, const char* s) {
+  int full = ui_ptext_w(s);
+  if (full <= maxw) return ui_ptext(x, y, ink, s) - x;
+
+  /* Does not fit: keep as many glyphs as leave room for the '~' marker. Byte offsets are
+   * taken BEFORE each glyph so a two-byte sequence is never cut in half. */
+  int tw = PADV((unsigned)'~');
+  const char* p = s;
+  int w = 0;
+  while (*p) {
+    const char* q = p;
+    int a = PADV(pnext(&p));
+    if (w + a + tw > maxw) { p = q; break; }
+    w += a;
+  }
+  int n = (int)(p - s);
+  char buf[64];
+  if (n > (int)sizeof buf - 2) n = (int)sizeof buf - 2;
+  for (int i = 0; i < n; i++) buf[i] = s[i];
+  buf[n] = '~';
+  buf[n + 1] = 0;
+  return ui_ptext(x, y, ink, buf) - x;
+}
+
+int ui_ptext_right(int right, int y, u16 ink, const char* s) {
+  return ui_ptext(right - ui_ptext_w(s), y, ink, s);
+}
+
+/* ported verbatim from PokeDNA source/ui.c L602-618 @ce6b63d4; removed: nothing; renamed: nothing */
+/* Clip a label to `maxw` px WITHOUT ui_ptext_fit's '~' marker: on a 22 px chip the
+ * marker would eat a third of the label ("MA~"); a clean prefix ("MAG") reads better. */
+static void chip_label(char t[12], const char* name, int maxw) {
+  int n = 0;
+  while (name[n] && n < 11) {
+    t[n] = name[n]; t[n + 1] = 0;
+    if (ui_ptext_w(t) > maxw) { t[n] = 0; break; }
+    n++;
+  }
+}
+
+void ui_name_chip(int x, int y, int w, int h, u16 bg, u16 ink, const char* name) {
+  ui_fill_rect(x, y, w, h, bg);
+  m3_frame(x, y, x + w - 1, y + h - 1, UI_BORDER);
+  char t[12]; t[0] = 0; chip_label(t, name, w - 4);
+  ui_ptext(x + 2, y + (h - 8) / 2 + 1, ink, t);
 }
