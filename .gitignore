@@ -63,3 +63,10 @@ reference/pokeemerald_data/
 /source/wallpapers.c
 /data/mon_icons_oam_tiles.bin
 /data/mon_icons_oam_pal.bin
+
+# Local progress page, plans and screenshots (shots may contain ripped sprites) — NOT published
+tools/progress/
+docs/STATUS.json
+docs/progress/
+docs/proofs/
+docs/plans/
