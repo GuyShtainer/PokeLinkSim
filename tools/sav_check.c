@@ -3,7 +3,7 @@
  *   sav_check [--info-hex] FILE.sav
  * Prints: parse info, per-section checksums for both slots, active slot + counter,
  * game, party + 14 boxes as "loc species PID level OT". Exit != 0 on any bad checksum
- * or parse failure. --info-hex prints the raw Gen3SaveInfo bytes (golden compare). */
+ * or parse failure (both slots, ids 0..13 once each, true per-game section lengths). Files >128 KiB and unknown flags are rejected. --info-hex prints the raw Gen3SaveInfo bytes (golden compare). */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
