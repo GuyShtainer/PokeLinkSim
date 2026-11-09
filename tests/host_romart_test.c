@@ -1075,7 +1075,7 @@ static void syn_garbage_opens(void) {
   syn_chk("rom_open: an all-zero 16 MiB image is refused", !rom_open(&rc, syn_zero_read, NULL, 16u * 1024u * 1024u));
   memset(&rc, 0, sizeof rc); memset(&rm, 0, sizeof rm); memset(&rw, 0, sizeof rw); memset(&rh, 0, sizeof rh);
   rc.read = syn_zero_read; rc.size = 16u * 1024u * 1024u; rc.kind = ROM_NONE;
-  syn_chk("rom_mon_open: kind NONE fails closed", rom_mon_open(&rm, &rc) == 0);
+  syn_chk("rom_mon_open: no GF header fails closed", rom_mon_open(&rm, &rc) == 0);
   syn_chk("rom_wallpaper_open: kind NONE fails closed", rom_wallpaper_open(&rw, &rc) == 0);
   syn_chk("rom_hand_open: kind NONE fails closed", rom_hand_open(&rh, &rc) == 0);
   syn_chk("rom_hand_have on a closed handle is 0", rom_hand_have(&rh) == 0);
