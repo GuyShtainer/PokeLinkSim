@@ -51,13 +51,26 @@ def run_steps(runner: Runner, steps: str, out: Path) -> list[str]:
 def sav_check(tool: Path, data: bytes, work: Path) -> tuple[int, str]:
     """Writes `data` to `work` and runs sav_check on it; returns (exit code, stdout)."""
     work.write_bytes(data)
-    res = subprocess.run([str(tool), str(work)], capture_output=True, text=True)
+    res = subprocess.run([str(tool), str(work)], capture_output=True, text=True, timeout=30)
     return res.returncode, res.stdout
 
 
 def mons(report: str) -> list[str]:
     """The party/box mon lines (loc species PID level OT) of a sav_check report."""
     return [ln for ln in report.splitlines() if ln.startswith(("party", "box"))]
+
+
+def swap_is_exact(rep_pre: dict[str, str], rep_post: dict[str, str]) -> bool:
+    """True when each save lost exactly one mon and gained exactly one, with PIDs crossed."""
+    def pid(line: str) -> str:
+        return line.split()[2]
+    names = ("Emerald", "FireRed")
+    gone = {n: [x for x in mons(rep_pre[n]) if x not in mons(rep_post[n])] for n in names}
+    new = {n: [x for x in mons(rep_post[n]) if x not in mons(rep_pre[n])] for n in names}
+    if not all(len(gone[n]) == 1 and len(new[n]) == 1 for n in names):
+        return False
+    return (pid(gone["Emerald"][0]) == pid(new["FireRed"][0])
+            and pid(gone["FireRed"][0]) == pid(new["Emerald"][0]))
 
 
 def baseline(runner: Runner, out: Path, tool: Path) -> int:
@@ -74,15 +87,21 @@ def baseline(runner: Runner, out: Path, tool: Path) -> int:
     post = {n: runner.cat(f"/saves/{n}.sav") for n in pre}
     lines = trace + [f"card changed paths: {sorted(changed)}", "card listing:", listing]
     rc = 0
+    rep_pre: dict[str, str] = {}
+    rep_post: dict[str, str] = {}
     for name in ("Emerald", "FireRed"):
-        code_a, rep_a = sav_check(tool, pre[name], out / f"{name}.pre.sav")
-        code_b, rep_b = sav_check(tool, post[name], out / f"{name}.post.sav")
-        before, after = mons(rep_a), mons(rep_b)
+        code_a, rep_pre[name] = sav_check(tool, pre[name], out / f"{name}.pre.sav")
+        code_b, rep_post[name] = sav_check(tool, post[name], out / f"{name}.post.sav")
+        before, after = mons(rep_pre[name]), mons(rep_post[name])
         diff = [f"-{x}" for x in before if x not in after] + [f"+{x}" for x in after if x not in before]
         lines.append(f"{name}: sav_check pre rc={code_a} post rc={code_b}; mon diff: {diff}")
-        (out / f"{name}.pre.txt").write_text(rep_a)
-        (out / f"{name}.post.txt").write_text(rep_b)
+        (out / f"{name}.pre.txt").write_text(rep_pre[name])
+        (out / f"{name}.post.txt").write_text(rep_post[name])
         rc |= code_a | code_b
+    swap_ok = swap_is_exact(rep_pre, rep_post)
+    bak_ok = all(runner.cat(f"/saves/{n}.sav.bak") == pre[n] for n in ("Emerald", "FireRed"))
+    lines.append(f"one mon swapped each way (PID match): {swap_ok}; .bak == pre-run save: {bak_ok}")
+    rc |= 0 if (swap_ok and bak_ok) else 1
     lines.append(f"Ruby byte-identical: {pre['Ruby'] == post['Ruby']}")
     rc |= 0 if pre["Ruby"] == post["Ruby"] else 1
     (out / "trace.txt").write_text("\n".join(lines) + "\n")
