@@ -358,26 +358,37 @@ void tp_set_team(uint8_t game, const char* trainer, uint16_t tid_public,
 #ifndef TP_HOST
 #include "ff.h"
 
-static char TP_EWRAM g_iobuf[8192];   /* JSON read/write scratch (EWRAM) */
+/* The JSON read/write scratch is the shared 8 KiB arena (artbuf.c, owner AB_TEAMPREFS); a
+ * refused take (another owner holds it) takes the existing load/save-failed path. */
+#include "artbuf.h"
 
 void tp_init(const char* path) {
   tp_reset();
+  char* iobuf = (char*)artbuf_take(AB_TEAMPREFS);
+  if (!iobuf) return;                                  /* arena busy: empty store */
   FIL f;
-  if (f_open(&f, path, FA_READ) != FR_OK) return;     /* no file yet: empty store */
-  UINT br = 0;
-  FRESULT fr = f_read(&f, g_iobuf, sizeof(g_iobuf) - 1, &br);
-  f_close(&f);
-  if (fr != FR_OK) return;
-  tp_parse(g_iobuf, (int)br);
+  if (f_open(&f, path, FA_READ) == FR_OK) {           /* no file yet: empty store */
+    UINT br = 0;
+    FRESULT fr = f_read(&f, iobuf, ARTBUF_BYTES - 1, &br);
+    f_close(&f);
+    if (fr == FR_OK) tp_parse(iobuf, (int)br);
+  }
+  artbuf_give(AB_TEAMPREFS);
 }
 
 bool tp_save(const char* path) {
-  int len = tp_serialize(g_iobuf, sizeof(g_iobuf));
+  char* iobuf = (char*)artbuf_take(AB_TEAMPREFS);
+  if (!iobuf) return false;                            /* arena busy: save-failed path */
+  int len = tp_serialize(iobuf, ARTBUF_BYTES);
+  bool ok = false;
   FIL f;
-  if (f_open(&f, path, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) return false;
-  UINT bw = 0;
-  FRESULT fr = f_write(&f, g_iobuf, (UINT)len, &bw);
-  f_close(&f);
-  return fr == FR_OK && bw == (UINT)len;
+  if (len > 0 && f_open(&f, path, FA_CREATE_ALWAYS | FA_WRITE) == FR_OK) {
+    UINT bw = 0;
+    FRESULT fr = f_write(&f, iobuf, (UINT)len, &bw);
+    f_close(&f);
+    ok = (fr == FR_OK && bw == (UINT)len);
+  }
+  artbuf_give(AB_TEAMPREFS);
+  return ok;
 }
 #endif /* TP_HOST */

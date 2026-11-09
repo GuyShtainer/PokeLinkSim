@@ -1,0 +1,36 @@
+/* Host test for source/artbuf.c: owner discipline of the shared 8 KiB arena.
+ *   cd tests && cc -O1 -Wall -I../source -DTP_HOST host_artbuf_test.c ../source/artbuf.c -o host_artbuf && ./host_artbuf */
+#include <stdio.h>
+#include <string.h>
+#include "artbuf.h"
+
+static int g_fail = 0;
+#define CHECK(c, m) do { if (!(c)) { printf("FAIL: %s\n", m); g_fail++; } } while (0)
+
+int main(void) {
+  CHECK(artbuf_holder() == AB_NONE, "starts free");
+  uint32_t e0 = artbuf_epoch;
+  uint8_t* a = artbuf_take(AB_WALLPAPER);
+  CHECK(a != NULL && ((uintptr_t)a & 3) == 0, "take returns a 4-aligned buffer");
+  CHECK(artbuf_epoch == e0 + 1, "epoch bumps on take");
+  CHECK(artbuf_holder() == AB_WALLPAPER, "holder recorded");
+  CHECK(artbuf_take(AB_TEAMPREFS) == NULL, "take while held by another is refused");
+  CHECK(artbuf_take(AB_ANIM) == NULL, "second foreign take refused too");
+  CHECK(artbuf_epoch == e0 + 1, "a refused take does not bump the epoch");
+  CHECK(artbuf_holder() == AB_WALLPAPER, "refusal leaves the holder");
+  artbuf_give(AB_TEAMPREFS);
+  CHECK(artbuf_holder() == AB_WALLPAPER, "give by a non-holder is ignored");
+  CHECK(artbuf_take(AB_WALLPAPER) == a, "re-take by the holder returns the same buffer");
+  CHECK(artbuf_epoch == e0 + 2, "re-take bumps the epoch");
+  memset(a, 0xA5, ARTBUF_BYTES);                         /* the whole arena is writable */
+  artbuf_give(AB_WALLPAPER);
+  CHECK(artbuf_holder() == AB_NONE, "give by the holder frees it");
+  uint8_t* b = artbuf_take(AB_TEAMPREFS);
+  CHECK(b == a, "same single arena for every owner");
+  artbuf_give(AB_TEAMPREFS);
+  artbuf_give(AB_TEAMPREFS);                             /* double give: harmless */
+  CHECK(artbuf_holder() == AB_NONE, "double give leaves it free");
+  CHECK(artbuf_take(AB_NONE) == NULL, "AB_NONE cannot take");
+  printf(g_fail ? "host_artbuf: %d FAILED\n" : "host_artbuf: all passed\n", g_fail);
+  return g_fail != 0;
+}

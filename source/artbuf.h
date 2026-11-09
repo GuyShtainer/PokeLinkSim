@@ -1,0 +1,26 @@
+#ifndef ARTBUF_H
+#define ARTBUF_H
+#include <stdint.h>
+
+/*
+ * The one 8 KiB EWRAM scratch arena the ROM-art paths borrow (adapted from PokeDNA
+ * source/artbuf.{c,h} @ce6b63d4, "mon_decomp"). PokeDNA lets everyone scribble on it and
+ * bumps an epoch; PokeLinkSim adds a RUNTIME owner check (asserts are compiled out by
+ * -DNDEBUG): a take while another owner holds it is refused and logged, and the caller falls
+ * back (wallpaper -> grass, animation -> text tags, team_prefs -> its load/save-failed path).
+ * team_prefs' JSON scratch (tp_init / tp_save) lives here too, so the arena costs 0 net.
+ */
+#define ARTBUF_BYTES 8192
+
+typedef enum { AB_NONE = 0, AB_WALLPAPER, AB_TEAMPREFS, AB_ANIM } ArtOwner;
+
+extern uint32_t artbuf_epoch;               /* +1 on every successful take */
+
+/* NULL (and one log line) when another owner holds the arena; taking it again as the
+ * current holder is allowed (a re-take re-stages). The buffer is 4-byte aligned. */
+uint8_t* artbuf_take(ArtOwner who);
+/* Release. A give by anyone but the holder is logged and ignored. */
+void artbuf_give(ArtOwner who);
+ArtOwner artbuf_holder(void);
+
+#endif /* ARTBUF_H */
