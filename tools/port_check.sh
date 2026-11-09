@@ -6,9 +6,9 @@
 # Usage: tools/port_check.sh        env: PDNA_DIR (default below)
 set -euo pipefail
 
-PDNA_DIR="${PDNA_DIR:-/Users/guyshtainer/VSCodeProjects/gba-toolkit/projects/PokeDNA}"
 PIN="ce6b63d4"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
+PDNA_DIR="${PDNA_DIR:-$HERE/../PokeDNA}"
 
 if [ "$(git -C "$PDNA_DIR" cat-file -t "$PIN" 2>/dev/null)" != "commit" ]; then
   echo "port_check: commit $PIN not found in $PDNA_DIR" >&2
