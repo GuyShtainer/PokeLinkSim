@@ -4,7 +4,7 @@
 > endorsed by** Nintendo, Game Freak, or The Pokémon Company. *Pokémon*, *Game Boy
 > Advance*, *EZ-Flash*, and *EverDrive* are trademarks of their respective owners.
 > This **repository** ships **no game ROM, BIOS, or decompilation source** — you bring
-> your own save files. Neither the repo nor the release `.gba` contains Pokémon art; icons
+> your own save files. Neither the repo nor current builds contain Pokémon art; icons
 > and wallpapers are read at runtime from a ROM you supply. Licensing & credits:
 > [ATTRIBUTION.md](ATTRIBUTION.md).
 
@@ -125,7 +125,7 @@ make rebuild
 ### Art: none shipped; read from your own ROM
 PokeLinkSim carries **no Pokémon art**. Open Settings -> Art ROM and pick a retail Gen-3
 `.gba` on the SD card (Emerald, FireRed, LeafGreen, Ruby or Sapphire) and the app reads box
-icons, PC wallpapers (Emerald/FireRed/LeafGreen) and the glove cursor from it at runtime.
+icons, PC wallpapers (all five games, pinned revisions), the glove cursor (Emerald/FireRed/LeafGreen) from it at runtime.
 Without one you get text chips, a grass backdrop and an arrow. SELECT on the row clears it.
 
 ---

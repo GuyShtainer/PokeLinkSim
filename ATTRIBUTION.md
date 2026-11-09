@@ -16,8 +16,8 @@ this repository or compiled into the ROM** — only this project's own
 re-implementation is. pokeruby covers BOTH Pokémon Ruby and Sapphire. The pret
 decompilations are unofficial reverse-engineering projects; consult them upstream.
 
-## Artwork: bundled in releases, not in the source tree
-**No Pokémon art is shipped.** Neither this source tree nor the release `.gba` contains
+## Artwork: none shipped (read from your own ROM)
+**No Pokémon art is shipped.** Neither this source tree nor current builds contain
 sprite, icon, wallpaper or cursor art, and no verbatim in-game text (item/move/ability
 descriptions). Icons, PC-box wallpapers and the glove cursor are read **at runtime from the
 user's own retail ROM**, registered in Settings -> Art ROM (the ROM stays on the user's SD
@@ -50,6 +50,6 @@ was modified.
 Pokémon, Game Boy Advance, EZ-Flash, and EverDrive are trademarks of their
 respective owners. This project is an **unofficial fan homebrew tool**, is **not
 affiliated with, sponsored by, or endorsed by** Nintendo, Game Freak, or The Pokémon
-Company. It bundles **no game ROM, BIOS, or decompilation source**; the release `.gba`
-includes ripped Game Freak box-icon sprites (gitignored, not committed to this repo —
-see "Artwork" above). You supply your own save files.
+Company. It bundles **no game ROM, BIOS, or decompilation source**; current builds
+contain no Nintendo art; releases published before this change bundled ripped box icons
+(see "Artwork" above). You supply your own save files.
