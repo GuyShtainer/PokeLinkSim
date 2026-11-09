@@ -70,3 +70,13 @@ docs/STATUS.json
 docs/progress/
 docs/proofs/
 docs/plans/
+
+# VSD harness / host tools (lane vsd)
+build-vsd/
+*-vsd.*
+*.img
+/tools/sav_check
+/tools/vsd_img
+*.ci
+*.su
+__pycache__/

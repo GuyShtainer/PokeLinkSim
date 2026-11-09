@@ -34,6 +34,9 @@
 #include <string.h>
 
 #include "flashcartio.h"
+#ifdef VSD_ENABLE
+#include "vsd.h"   /* emulator-only virtual SD (make vsd) */
+#endif
 #include "ff.h"
 #include "gen3_save.h"
 #include "savefile.h"
@@ -249,7 +252,7 @@ static void halt_msg(const char* msg) {
 
 static bool fill_save_preview(BrEntry* e, const char* fname, u32 sz) {
   Gen3SaveInfo info;
-  if (sz < (u32)G3_SLOT_BYTES || !gen3_parse(g_save, sz, &info) || !info.sb1_ok)
+  if (sz < (u32)G3_SLOT_BYTES || !gen3_parse_into(g_save, sz, &info, g_sb1) || !info.sb1_ok)
     return false;
   if (gen3_read_saveblock1(g_save, info.slot, g_sb1) != G3_SAVEBLOCK1_BYTES)
     return false;
@@ -733,7 +736,7 @@ static void render_team_side(int s, int bx, const char* owner, int fcell) {
 static bool setup_save(int s, const BrEntry* e, const char* path, Gen3Version ver) {
   u32 sz = load_path(path);
   Gen3SaveInfo info;
-  if (!sz || !gen3_parse(g_save, sz, &info) || !info.sb1_ok) {
+  if (!sz || !gen3_parse_into(g_save, sz, &info, g_sb1) || !info.sb1_ok) {
     show_msg("Cannot read save", base_name(path));
     ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
     return false;
@@ -1453,7 +1456,7 @@ static bool trade_browse_pick(const char* title, const char* exclude, char* out_
 static bool __attribute__((unused)) trade_pick_mon(const char* path, const BrEntry* e, TradeLoc* out_loc) {   /* superseded by trade_pick_list */
   u32 sz = load_path(path);
   Gen3SaveInfo info;
-  if (!sz || !gen3_parse(g_save, sz, &info) || !info.sb1_ok) {
+  if (!sz || !gen3_parse_into(g_save, sz, &info, g_sb1) || !info.sb1_ok) {
     show_msg("Cannot read save", base_name(path)); ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
     return false;
   }
@@ -1573,7 +1576,7 @@ static bool trade_pick_list(int side, const char* path, const BrEntry* e,
                             const uint16_t* prevSp, int prevN) {
   u32 sz = load_path(path);
   Gen3SaveInfo info;
-  if (!sz || !gen3_parse(g_save, sz, &info) || !info.sb1_ok) {
+  if (!sz || !gen3_parse_into(g_save, sz, &info, g_sb1) || !info.sb1_ok) {
     show_msg("Cannot read save", base_name(path)); ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
     return false;
   }
@@ -2034,7 +2037,7 @@ static int app_menu(void) {
 /* UI preview (emulator only): fake an Omega so the themed menu shows read+write,
  * then loop the menu + settings so every Style/Palette/Layout can be exercised in
  * mGBA. Record Mix / Trade need real SD, so they show a notice instead. */
-static void ui_preview_loop(void) {
+static void __attribute__((unused)) ui_preview_loop(void) {
   active_flashcart = EZ_FLASH_OMEGA;
   log_line("== UI PREVIEW MODE (running under mGBA; no flashcart/SD) ==");
   while (1) {
@@ -2078,6 +2081,9 @@ int main(void) {
   log_line("mGBA debug log: %s", log_under_mgba() ? "active" : "absent");
 
   show_msg("Detecting flashcart...", NULL);
+#ifdef VSD_ENABLE
+  if (!vsd_attach()) halt_msg("VSD attach failed");
+#else
   if (!flashcartio_activate()) {
     /* No cart. Under mGBA this is expected (the SD path isn't emulated), so boot
      * a UI PREVIEW to view the themed menu/settings in the emulator. On real
@@ -2088,6 +2094,7 @@ int main(void) {
              flashcartio_detect_code(), flashcartio_ezfo_page());
     halt_msg(m);                       /* 27 cols max; UI_COLS is 30 at x=6 */
   }
+#endif
   log_line("flashcart: %s", flashcart_name());
   {
     unsigned first = 0xFFFFu;

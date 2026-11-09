@@ -192,7 +192,7 @@ SfStatus sf_self_test(const char* path, Gen3Version version, uint8_t* work) {
   if (size < (uint32_t)G3_SLOT_BYTES) return SF_ERR_SIZE;
 
   Gen3SaveInfo info;
-  if (!gen3_parse(work, size, &info)) { log_line("selftest: parse failed"); return SF_ERR_PARSE; }
+  if (!gen3_parse_into(work, size, &info, s_sb1)) { log_line("selftest: parse failed"); return SF_ERR_PARSE; }
 
   int fail = -1;
   if (!gen3_verify_full_checksums(work, info.slot, &fail))
@@ -349,7 +349,7 @@ static SfStatus load_save_bases(const char* path, Gen3Version ver, uint8_t omit_
   SfStatus st = sf_read_full(path, work, G3_SAVE_FILE_SIZE, &size);
   if (st != SF_OK) return st;
   if (size < (uint32_t)G3_SLOT_BYTES) return SF_ERR_SIZE;
-  if (!gen3_parse(work, size, info)) return SF_ERR_PARSE;
+  if (!gen3_parse_into(work, size, info, s_sb1)) return SF_ERR_PARSE;
   if (!info->sb1_ok) return SF_ERR_PARSE;
   if (ver == G3_VER_UNKNOWN) return SF_ERR_LAYOUT;
   uint32_t off = gen3_secret_base_offset(ver);
@@ -388,7 +388,7 @@ static SfStatus splice_one(const char* path, Gen3Version ver,
   if (st != SF_OK) return st;
   if (size < (uint32_t)G3_SLOT_BYTES) return SF_ERR_SIZE;
   Gen3SaveInfo info;
-  if (!gen3_parse(work, size, &info) || !info.sb1_ok) return SF_ERR_PARSE;
+  if (!gen3_parse_into(work, size, &info, s_sb1) || !info.sb1_ok) return SF_ERR_PARSE;
 
   if (gen3_read_saveblock1(work, info.slot, s_sb1) != G3_SAVEBLOCK1_BYTES)
     return SF_ERR_LAYOUT;
@@ -404,7 +404,7 @@ static SfStatus splice_one(const char* path, Gen3Version ver,
     log_line("mix: FAIL merged checksum bad at section %d (%s)", fail, path);
     return SF_ERR_VERIFY;
   }
-  if (!gen3_parse(work, size, &info)) {
+  if (!gen3_parse_into(work, size, &info, s_sb1)) {
     log_line("mix: FAIL merged image no longer parses (%s)", path);
     return SF_ERR_PARSE;
   }
@@ -550,7 +550,7 @@ static SfStatus trade_one_side_loc(const char* path, const TradeLoc* loc, const 
   SfStatus st = sf_read_full(path, work, G3_SAVE_FILE_SIZE, &size);
   if (st != SF_OK) return st;
   Gen3SaveInfo info;
-  if (!gen3_parse(work, size, &info) || !info.sb1_ok) return SF_ERR_PARSE;
+  if (!gen3_parse_into(work, size, &info, s_sb1) || !info.sb1_ok) return SF_ERR_PARSE;
   int slot = info.slot;
   if (gen3_read_saveblock1(work, slot, s_sb1) != G3_SAVEBLOCK1_BYTES) return SF_ERR_LAYOUT;
   TradeGame g = trade_detect_game(work, slot, s_sb1);
@@ -584,7 +584,7 @@ static SfStatus trade_extract_loc(const char* path, const TradeLoc* loc, uint8_t
   SfStatus st = sf_read_full(path, work, G3_SAVE_FILE_SIZE, &size);
   if (st != SF_OK) return st;
   Gen3SaveInfo info;
-  if (!gen3_parse(work, size, &info) || !info.sb1_ok) return SF_ERR_PARSE;
+  if (!gen3_parse_into(work, size, &info, s_sb1) || !info.sb1_ok) return SF_ERR_PARSE;
   int slot = info.slot;
   if (gen3_read_saveblock1(work, slot, s_sb1) != G3_SAVEBLOCK1_BYTES) return SF_ERR_LAYOUT;
   TradeGame g = trade_detect_game(work, slot, s_sb1);
@@ -650,7 +650,7 @@ static SfStatus trade_side_multi_loc(const char* path, const TradeLoc locs[], in
   SfStatus st = sf_read_full(path, work, G3_SAVE_FILE_SIZE, &size);
   if (st != SF_OK) return st;
   Gen3SaveInfo info;
-  if (!gen3_parse(work, size, &info) || !info.sb1_ok) return SF_ERR_PARSE;
+  if (!gen3_parse_into(work, size, &info, s_sb1) || !info.sb1_ok) return SF_ERR_PARSE;
   int slot = info.slot;
   if (gen3_read_saveblock1(work, slot, s_sb1) != G3_SAVEBLOCK1_BYTES) return SF_ERR_LAYOUT;
   TradeGame g = trade_detect_game(work, slot, s_sb1);

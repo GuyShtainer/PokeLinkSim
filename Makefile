@@ -107,6 +107,18 @@ CXXFLAGS := $(CFLAGS) -fno-rtti -fno-exceptions
 ASFLAGS := $(ARCH) $(INCLUDE)
 LDFLAGS := $(ARCH) -Wl,--print-memory-usage,-Map,$(PROJ).map
 
+# --- emulator-only virtual-SD build: `make vsd` (tools/vsd.py) ---
+# Defines VSD_ENABLE, builds into its own directory and file name so the shipped
+# build is never contaminated. Shipped `make` is unchanged.
+ifeq ($(strip $(VSD)), 1)
+	CFLAGS += -DVSD_ENABLE
+endif
+
+# --- static stack analysis: `make STACKINFO=1` then tools/stack_chain.py ---
+ifeq ($(strip $(STACKINFO)), 1)
+	CFLAGS += -fstack-usage -fcallgraph-info=su
+endif
+
 ifeq ($(strip $(bMB)), 1)
 	TARGET := $(PROJ).mb
 else
@@ -182,7 +194,7 @@ $(OUTPUT).elf : $(OFILES)
 
 endif
 
-.PHONY: $(BUILD) all clean rebuild turbo turbo-rebuild
+.PHONY: $(BUILD) all clean rebuild turbo turbo-rebuild vsd vsd-clean
 rebuild: clean $(BUILD)
 
 # --- 1-Tap Turbo launcher: a second, menu-less ROM (source/main.c under -DPLS_TURBO)
@@ -193,5 +205,12 @@ turbo:
 	@$(MAKE) $(TURBO_VARS)
 turbo-rebuild:
 	@$(MAKE) $(TURBO_VARS) rebuild
+
+vsd:
+	@$(MAKE) --no-print-directory VSD=1 BUILD=build-vsd PROJ=PokeLinkSim-vsd all
+
+vsd-clean:
+	@echo clean vsd ...
+	@rm -rf build-vsd PokeLinkSim-vsd.elf PokeLinkSim-vsd.gba PokeLinkSim-vsd.map
 
 # EOF

@@ -319,7 +319,8 @@ Gen3Version gen3_detect_game(const uint8_t* sb1) {
   return G3_VER_UNKNOWN;   /* FRLG / no secret bases -> not mixable */
 }
 
-bool gen3_parse(const uint8_t* save, uint32_t size, Gen3SaveInfo* out) {
+bool gen3_parse_into(const uint8_t* save, uint32_t size, Gen3SaveInfo* out,
+                     uint8_t* sb1_scratch) {
   memset(out, 0, sizeof(*out));
   out->version_guess = G3_VER_UNKNOWN;
   if (size < (uint32_t)G3_SLOT_BYTES) return false;
@@ -371,8 +372,8 @@ bool gen3_parse(const uint8_t* save, uint32_t size, Gen3SaveInfo* out) {
   out->play_s     = sb2[SB2_OFF_PLAYTIME_S];
 
   /* Version detection via secret-base sanity at each candidate offset. */
-  uint8_t sb1[G3_SAVEBLOCK1_BYTES];
-  if (gen3_read_saveblock1(save, slot, sb1) == G3_SAVEBLOCK1_BYTES) {
+  uint8_t* sb1 = sb1_scratch;
+  if (sb1 && gen3_read_saveblock1(save, slot, sb1) == G3_SAVEBLOCK1_BYTES) {
     out->sb1_ok   = true;
     out->bases_em = gen3_count_secret_bases(sb1, G3_VER_EMERALD);
     out->bases_rs = gen3_count_secret_bases(sb1, G3_VER_RS);
@@ -389,3 +390,13 @@ bool gen3_parse(const uint8_t* save, uint32_t size, Gen3SaveInfo* out) {
   out->valid = true;
   return true;
 }
+
+#ifndef __arm__
+/* Host convenience: the 15,872-byte scratch lives in static storage so PC callers keep
+ * the old 3-argument call. The GBA build has no such wrapper on purpose: a device
+ * caller must pass its own EWRAM scratch (the old local overflowed the IWRAM stack). */
+bool gen3_parse(const uint8_t* save, uint32_t size, Gen3SaveInfo* out) {
+  static uint8_t scratch[G3_SAVEBLOCK1_BYTES];
+  return gen3_parse_into(save, size, out, scratch);
+}
+#endif
