@@ -1987,10 +1987,101 @@ static void render_menu_dpad(int sel, const char* const* names) {
 /* Settings: two new axes (Style/Palette) + Menu Layout + existing toggles.
  * LEFT/RIGHT change a value, UP/DOWN move, B saves + returns. Persisted to
  * /pokelinksim/settings.ini. Style & Palette apply live so you see them here. */
+/* ---- Settings -> Art ROM: pick a retail .gba the app reads icons/wallpapers/glove from ----
+ * Browses with the shared g_cwd/g_entries but never persists the cwd (the save browser's
+ * last_dir must be untouched) and restores g_cwd on every exit. */
+static void render_rom_list(int sel, int top) {
+  char line[48], nbuf[40], hdr[40];
+  ui_clear();
+  siprintf(line, "Art ROM (.gba)  %s", g_cwd);
+  ui_truncate(hdr, line, 29);
+  ui_text(2, HDR_Y, UI_TITLE, hdr);
+  ui_panel(0, 12, 240, 134, UI_PANEL, UI_BORDER);
+  int rows = br_rows();
+  for (int r = 0; r < TRADE_LIST_ROWS; r++) {
+    int row = top + r;
+    if (row >= rows) break;
+    BrEntry* e = br_entry(row);
+    u16 ink = UI_SAVECLR;
+    if (!e) { siprintf(line, "[..] up"); ink = UI_WARN; }
+    else if (e->is_dir) { ui_truncate(nbuf, e->name, 24); siprintf(line, "%-24s  DIR", nbuf); ink = UI_DIRCLR; }
+    else { ui_truncate(nbuf, e->name, 29); siprintf(line, "%s", nbuf); }
+    ui_text_sel(3, 15 + r * 9, 234, row == sel, ink, line);
+  }
+  if (rows == 0) ui_text(40, 60, UI_DIM, "No .gba files here");
+  ui_text(2, FOOT_Y, UI_DIM, "A pick  B up/back  SEL none");
+}
+
+static void art_rom_start_dir(void) {      /* the current ROM's folder, else the card root */
+  char p[PATH_MAX];
+  g_cwd[0] = '/'; g_cwd[1] = 0;
+  if (!config_get_art_rom(p, sizeof(p))) return;
+  int i = (int)strlen(p);
+  while (i > 0 && p[i - 1] != '/') i--;
+  if (i > 1) { p[i - 1] = 0; if (dir_exists(p)) strcpy(g_cwd, p); }
+}
+
+static bool art_rom_try(const char* path) {  /* register path; on failure reopen the previous ROM */
+  if (romart_open(path)) {
+    config_set_art_rom(path);
+    config_save(CONFIG_PATH);
+    return true;
+  }
+  log_line("art rom rejected: %s", path);
+  show_msg("Not a supported", "Pokemon ROM");
+  ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
+  char prev[PATH_MAX];
+  if (config_get_art_rom(prev, sizeof(prev))) romart_open(prev);
+  return false;
+}
+
+static void pick_art_rom(void) {
+  char saved[PATH_MAX];
+  strcpy(saved, g_cwd);
+  art_rom_start_dir();
+  if (browse_scan_kind(BR_GBA) < 0) { strcpy(g_cwd, saved); return; }
+  int sel = 0, top = 0;
+  bool dirty = true, done = false;
+  while (!done) {
+    int rows = br_rows();
+    if (rows == 0) sel = 0; else if (sel >= rows) sel = rows - 1;
+    if (sel < top) top = sel;
+    if (sel >= top + TRADE_LIST_ROWS) top = sel - TRADE_LIST_ROWS + 1;
+    if (top < 0) top = 0;
+    if (dirty) { render_rom_list(sel, top); dirty = false; }
+    vsync();
+    u16 mv  = key_repeat(KEY_UP | KEY_DOWN);
+    u16 hit = key_hit(KEY_LEFT | KEY_RIGHT | KEY_L | KEY_R | KEY_A | KEY_B | KEY_SELECT);
+    if (!mv && !hit) continue;
+    dirty = true;
+    if (mv & KEY_DOWN)       { if (rows) sel = (sel + 1) % rows; }
+    else if (mv & KEY_UP)    { if (rows) sel = (sel == 0) ? rows - 1 : sel - 1; }
+    else if (hit & KEY_RIGHT){ sel += 7; if (sel >= rows) sel = rows - 1; }
+    else if (hit & KEY_LEFT) { sel -= 7; if (sel < 0) sel = 0; }
+    else if (hit & KEY_L)    { sel = 0; }
+    else if (hit & KEY_R)    { sel = rows ? rows - 1 : 0; }
+    else if (hit & KEY_SELECT) {
+      romart_close(); config_set_art_rom(""); config_save(CONFIG_PATH); done = true;
+    } else if (hit & KEY_B) {
+      if (!at_root()) { path_up(); browse_scan_kind(BR_GBA); sel = 0; top = 0; }
+      else done = true;
+    } else if (hit & KEY_A) {
+      BrEntry* e = br_entry(sel);
+      char np[PATH_MAX];
+      if (!e) { if (!at_root()) { path_up(); browse_scan_kind(BR_GBA); sel = 0; top = 0; } }
+      else if (!path_join(g_cwd, e->name, np)) { /* too long: ignore */ }
+      else if (e->is_dir) { strcpy(g_cwd, np); browse_scan_kind(BR_GBA); sel = 0; top = 0; }
+      else if (art_rom_try(np)) done = true;
+    }
+  }
+  strcpy(g_cwd, saved);
+  s_pvalid = false;                                 /* g_entries was repurposed */
+}
+
 static void app_settings(void) {
-  static const char* labels[10] = { "Style", "Palette", "Menu Layout", "Animations",
+  static const char* labels[11] = { "Style", "Palette", "Menu Layout", "Animations",
                                     "Sound", "Backups", "Quick Mix", "Show .bak",
-                                    "1-Tap backup", "About" };
+                                    "1-Tap backup", "Art ROM", "About" };
   int sel = 0; bool dirty = true;
   while (1) {
     if (dirty) {
@@ -1999,8 +2090,8 @@ static void app_settings(void) {
       siprintf(tag, "%s/%s", ui_style_name(g_style), ui_palette_name(g_palette));
       ui_app_bar("Settings", tag);
       char val[48];
-      for (int i = 0; i < 10; i++) {
-        int y = 17 + i * 13; bool s = (i == sel);
+      for (int i = 0; i < 11; i++) {
+        int y = 17 + i * 12; bool s = (i == sel);
         switch (i) {
           case 0: siprintf(val, "< %s >", ui_style_name(g_style)); break;
           case 1: siprintf(val, "< %s >", ui_palette_name(g_palette)); break;
@@ -2011,22 +2102,25 @@ static void app_settings(void) {
           case 6: siprintf(val, "< %s >", config_get_quick_mode() ? "On" : "Off"); break;
           case 7: siprintf(val, "< %s >", config_get_show_bak() ? "On" : "Off"); break;
           case 8: siprintf(val, "< %s >", config_get_turbo_backup() ? "On" : "Off"); break;
+          case 9: siprintf(val, "%s", romart_label()); break;
           default: siprintf(val, "v0.9"); break;
         }
         u16 link = (i == 5 && !config_get_make_backups()) ? g_theme.warn : g_theme.text;
         ui_text_sel(6, y, 228, s, link, labels[i]);
         ui_text(232 - (int)strlen(val) * 8, y, s ? sel_bar_ink() : g_theme.accent, val);
       }
-      ui_hint_bar("<> change   A confirm", "B save+back");
+      ui_hint_bar("<> change   A pick ROM", "SEL no ROM  B back");
       ui_overlay();
       dirty = false;
     }
     vsync(); sfx_tick();
     u16 mv  = key_repeat(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
-    u16 hit = key_hit(KEY_B);
+    u16 hit = key_hit(KEY_B | KEY_A | KEY_SELECT);
     if (!mv && !hit) continue;
     dirty = true;
     if (hit & KEY_B) { config_save(CONFIG_PATH); return; }
+    if (sel == 9 && (hit & KEY_A)) { pick_art_rom(); continue; }
+    if (sel == 9 && (hit & KEY_SELECT)) { romart_close(); config_set_art_rom(""); continue; }
     int d = (mv & KEY_RIGHT) ? 1 : (mv & KEY_LEFT) ? -1 : 0;
     if (d) {
       switch (sel) {
@@ -2051,8 +2145,8 @@ static void app_settings(void) {
         default: break;
       }
     }
-    else if (mv & KEY_UP)   sel = (sel + 9) % 10;
-    else if (mv & KEY_DOWN) sel = (sel + 1) % 10;
+    else if (mv & KEY_UP)   sel = (sel + 10) % 11;
+    else if (mv & KEY_DOWN) sel = (sel + 1) % 11;
   }
 }
 
@@ -2216,6 +2310,11 @@ int main(void) {
   config_load(CONFIG_PATH);
   ui_set_palette((Palette)config_get_theme());   /* apply persisted look before any menu */
   ui_set_style((Style)config_get_style());
+  {
+    char ar[PATH_MAX];
+    if (config_get_art_rom(ar, sizeof(ar)) && !romart_open(ar))
+      log_line("art rom %s: not usable, running artless", ar);
+  }
   char last_dir[PATH_MAX];
   if (config_get_last_dir(last_dir, sizeof(last_dir)) &&
       last_dir[0] == '/' && dir_exists(last_dir)) {
@@ -2318,6 +2417,11 @@ int main(void) {
   config_load(CONFIG_PATH);
   ui_set_palette((Palette)config_get_theme());     /* match the main app's look */
   ui_set_style((Style)config_get_style());
+  {
+    char ar[PATH_MAX];
+    if (config_get_art_rom(ar, sizeof(ar)) && !romart_open(ar))
+      log_line("art rom %s: not usable, running artless", ar);
+  }
   tp_init(PREFS_PATH);
 
   if (active_flashcart != EZ_FLASH_OMEGA) {         /* writes -> Omega-only (rule #4) */
