@@ -32,6 +32,7 @@
 #include <tonc.h>
 #include <stdio.h>
 #include <string.h>
+#include <assert.h>
 
 #include "flashcartio.h"
 #ifdef VSD_ENABLE
@@ -53,6 +54,8 @@
 #include "sfx.h"          /* PSG jingles (Phase 3) */
 #include "box_oam.h"      /* hardware-OBJ box icons + cursor + marks */
 #include "box_view.h"     /* PokeDNA-look box chrome (wallpaper/panel/banner) */
+#include "tpick_core.h"   /* PC-box trade picker state machine (pure C) */
+#include "box_party.h"   /* PC party panel */
 #include "pls_summary.h"  /* PokeDNA-look 8-card stats view (view-only) */
 
 /* All app files live in one folder (created at startup) so the SD root stays tidy.
@@ -900,68 +903,6 @@ static void box_pick_modal(int s, const char* owner) {
   g_curbox[s] = box;
 }
 
-/* PokeDNA-look modal PC-box picker for the TRADE flow (single pick). The save must be
- * resident in g_save; `slot` is its save slot. Returns 1 with *out set (TLOC_BOX) when
- * a mon is picked, or 0 when the user backs out (B / L / R) to the party view. */
-static int __attribute__((unused)) box_trade_modal(int slot, const char* owner, TradeLoc* out) {   /* superseded by trade_pick_list */
-  uint8_t wpid[14]; read_box_wallpapers(slot, wpid);
-  int box = 0, cur = 0, bob = 0, frame = 0, tick = 0;
-  read_box_into(g_save, slot, box);
-  boxoam_enter();
-  boxoam_load_box(g_boxmons);
-  bool rdr_chrome = true, rdr_panel = true;
-  while (1) {
-    if (rdr_chrome) {
-      ui_clear();
-      char bn[16]; siprintf(bn, "BOX %d", box + 1);
-      boxview_wallpaper(wpid[box]);
-      boxview_banner(bn);
-      ui_text(BV_WP_X + 2, 152, UI_DIM, "A pick SEL stat <>box B/L/R");
-      rdr_chrome = false; rdr_panel = true;
-    }
-    if (rdr_panel) {
-      const PkMon* m = g_boxmons[cur].species ? &g_boxmons[cur] : NULL;
-      boxview_panel(m, cur, owner, 0, true, false /*single pick: no team count*/);
-      rdr_panel = false;
-    }
-    boxoam_cursor(cur, false);
-    vsync(); sfx_tick();
-    if (++tick >= 32) { tick = 0; frame ^= 1; bob ^= 1; boxoam_set_frame(frame); boxoam_set_bob(bob); }
-    boxoam_commit();
-    u16 mv  = key_repeat(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
-    u16 hit = key_hit(KEY_A | KEY_B | KEY_SELECT | KEY_L | KEY_R);
-    if (!mv && !hit) continue;
-
-    if (hit & (KEY_B | KEY_L | KEY_R)) { boxoam_exit(); return 0; }   /* back to party */
-    else if (hit & KEY_SELECT) {
-      if (g_boxmons[cur].species) {
-        boxoam_suspend();
-        pls_inspect(&g_boxmons[cur]);                       /* PokeDNA-look 8-card stats */
-        boxoam_resume();
-        rdr_chrome = true;
-      }
-    } else if (hit & KEY_A) {
-      if (g_boxmons[cur].species) {
-        out->kind = TLOC_BOX; out->box = (uint8_t)box; out->bslot = (uint8_t)cur; out->pslot = 0;
-        boxoam_exit(); return 1;
-      }
-    } else {
-      int col = cur % 6, row = cur / 6;
-      if (mv & KEY_LEFT) {
-        if (col > 0) cur--;
-        else { box = (box + G3_TOTAL_BOXES - 1) % G3_TOTAL_BOXES; read_box_into(g_save, slot, box);
-               boxoam_load_box(g_boxmons); cur = row * 6 + 5; frame = 0; tick = 0; rdr_chrome = true; }
-      } else if (mv & KEY_RIGHT) {
-        if (col < 5) cur++;
-        else { box = (box + 1) % G3_TOTAL_BOXES; read_box_into(g_save, slot, box);
-               boxoam_load_box(g_boxmons); cur = row * 6; frame = 0; tick = 0; rdr_chrome = true; }
-      } else if (mv & KEY_UP)   { cur = (row > 0) ? cur - 6 : cur + 24; }
-      else if (mv & KEY_DOWN)   { cur = (row < 4) ? cur + 6 : cur - 24; }
-      rdr_panel = true;
-    }
-  }
-}
-
 /* Pick BOTH saves' teams on one screen. False = user cancelled the whole mix. */
 /* (pick_two_teams removed -- superseded by the sequential pick_one_team/pick_n_teams
  *  below, which also covers the 2-save case.) */
@@ -1450,97 +1391,6 @@ static bool trade_browse_pick(const char* title, const char* exclude, char* out_
   }
 }
 
-/* Pick one Pokemon to trade -- from the live party OR any of the 14 PC boxes.
- * Shoulder L/R flips between the party row and the PC-box grid (D-pad <> changes
- * box at the grid edges). Eggs/empties aren't selectable. Fills `out_loc`. */
-static bool __attribute__((unused)) trade_pick_mon(const char* path, const BrEntry* e, TradeLoc* out_loc) {   /* superseded by trade_pick_list */
-  u32 sz = load_path(path);
-  Gen3SaveInfo info;
-  if (!sz || !gen3_parse_into(g_save, sz, &info, g_sb1) || !info.sb1_ok) {
-    show_msg("Cannot read save", base_name(path)); ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
-    return false;
-  }
-  int slot = info.slot;
-  gen3_read_saveblock1(g_save, slot, g_sb1);
-  TradeGame g = trade_detect_game(g_save, slot, g_sb1);
-  TradeLayout L;
-  if (!trade_layout(g, &L)) {
-    show_msg("Unknown game", base_name(path)); ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
-    return false;
-  }
-  bool occ[6]; int first = -1;
-  for (int i = 0; i < 6; i++) {
-    occ[i] = pk_decode_mon(g_sb1 + L.party_off + i * 100, true, &g_party[i]) &&
-             g_party[i].species && !g_party[i].isEgg && !g_party[i].isBadEgg;
-    if (occ[i] && first < 0) first = i;
-  }
-  char owner[20]; siprintf(owner, "%s %s", e->trainer, trade_tag(e));
-
-  /* No party mon -> straight to the PC-box picker (B there cancels the trade). */
-  if (first < 0) return box_trade_modal(slot, owner, out_loc) == 1;
-
-  int cur = first;                              /* party cursor */
-  bool dirty = true;
-  while (1) {
-    if (dirty) {
-      ui_clear();
-      ui_text(2, 0, UI_TITLE, "PICK A POKEMON");
-      { char ob[16]; ui_truncate(ob, owner, 14); ui_text(140, 0, UI_DIM, ob); }
-      for (int i = 0; i < 6; i++) {
-        int x = 8 + i * 38, y = 40;
-        if (i == cur) m3_frame(x - 2, y - 2, x + 34, y + 44, UI_TITLE);
-        if (!occ[i]) continue;
-        draw_mon32(x, y, g_party[i].species, false);
-        char lab[8]; siprintf(lab, "Lv%d", g_party[i].level);
-        ui_text(x, y + 34, UI_TEXT, lab);
-      }
-      const PkMon* f = occ[cur] ? &g_party[cur] : NULL;
-      if (f) {
-        char l[40];
-        ui_text(8, 100, UI_TITLE, gen3_species_name(f->species));
-        siprintf(l, "Lv%d  %s", f->level, pk_nature_name(f->nature));
-        ui_text(8, 112, UI_DIM, l);
-      }
-      ui_text(2, FOOT_Y, UI_DIM, "A pick  L/R PC box  SEL stats  B");
-      dirty = false;
-    }
-    vsync();
-    u16 mv  = key_repeat(KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN);
-    u16 hit = key_hit(KEY_A | KEY_B | KEY_SELECT | KEY_L | KEY_R);
-    if (!mv && !hit) continue;
-    dirty = true;
-
-    if (hit & KEY_B) return false;
-    else if (hit & (KEY_L | KEY_R)) { if (box_trade_modal(slot, owner, out_loc) == 1) return true; }
-    else if (hit & KEY_A) {
-      if (occ[cur]) { out_loc->kind = TLOC_PARTY; out_loc->pslot = (uint8_t)cur;
-                      out_loc->box = 0; out_loc->bslot = 0; return true; }
-      else if (box_trade_modal(slot, owner, out_loc) == 1) return true;
-    }
-    else if (hit & KEY_SELECT) { if (occ[cur]) pls_inspect(&g_party[cur]); }   /* PokeDNA-look 8-card stats */
-    else if (mv & (KEY_LEFT | KEY_UP))    { for (int i = cur - 1; i >= 0; i--) if (occ[i]) { cur = i; break; } }
-    else if (mv & (KEY_RIGHT | KEY_DOWN)) { for (int i = cur + 1; i < 6; i++)  if (occ[i]) { cur = i; break; } }
-  }
-}
-
-static bool __attribute__((unused)) trade_confirm(const BrEntry* a, const BrEntry* b, const TradeResult* tr) {   /* superseded by trade_confirm_multi */
-  ui_clear();
-  char line[48];
-  ui_text(6, 4, UI_TITLE, "CONFIRM TRADE");
-  siprintf(line, "%s gives %s", a->trainer, gen3_species_name(tr->givenA)); ui_text(6, 24, UI_TEXT, line);
-  siprintf(line, "%s gives %s", b->trainer, gen3_species_name(tr->givenB)); ui_text(6, 36, UI_TEXT, line);
-  siprintf(line, "%s gets %s%s", a->trainer, gen3_species_name(tr->a_recv_final), tr->a_evolved ? " (EVOLVES!)" : "");
-  ui_text(6, 56, UI_OK, line);
-  siprintf(line, "%s gets %s%s", b->trainer, gen3_species_name(tr->b_recv_final), tr->b_evolved ? " (EVOLVES!)" : "");
-  ui_text(6, 68, UI_OK, line);
-  ui_text(6, 90,  UI_DIM,  "Genuine: friendship reset,");
-  ui_text(6, 102, UI_DIM,  "Pokedex + trade counter set.");
-  ui_text(6, 122, UI_WARN, "Writes BOTH saves (backups).");
-  ui_text(6, 140, UI_TEXT, "A = trade   B = cancel");
-  u16 c = wait_keys(KEY_A | KEY_B);
-  return (c & KEY_A) != 0;
-}
-
 /* ---- multi-mon head-to-head trade: ordered N-for-N picker + flow -------------
  * Build an ORDERED list of mons from each save (party + PC boxes), forcing equal
  * counts so it's a real trade; pair i of A swaps with pair i of B, each keeping its
@@ -1548,146 +1398,257 @@ static bool __attribute__((unused)) trade_confirm(const BrEntry* a, const BrEntr
 
 #define TRADE_UI_MAX 8   /* mons per side (kept realistic; fits the no-scroll preview) */
 
-static bool tloc_eq(const TradeLoc* a, const TradeLoc* b) {
-  if (a->kind != b->kind) return false;
-  return a->kind == TLOC_PARTY ? (a->pslot == b->pslot)
-                               : (a->box == b->box && a->bslot == b->bslot);
-}
-static int tloc_find(const TradeLoc locs[], int n, const TradeLoc* q) {
-  for (int i = 0; i < n; i++) if (tloc_eq(&locs[i], q)) return i;
-  return -1;
-}
-/* build the TradeLoc for cell `c` of the current container (-1 = party, else box) */
-static TradeLoc tloc_of(int container, int c) {
+/* ---- PC-box trade picker: PokeDNA-style box grid + party panel -----------------
+ * State, focus, picks and the dirty mask live in tpick_core (host-tested); this file
+ * loads a save, draws, and turns TA_* actions into side effects. Every key is served
+ * from RAM: moving, picking, the A-menu and the party panel read nothing from the SD. */
+_Static_assert(TP_KEY_A == KEY_A && TP_KEY_B == KEY_B && TP_KEY_SELECT == KEY_SELECT &&
+               TP_KEY_START == KEY_START && TP_KEY_RIGHT == KEY_RIGHT && TP_KEY_LEFT == KEY_LEFT &&
+               TP_KEY_UP == KEY_UP && TP_KEY_DOWN == KEY_DOWN && TP_KEY_R == KEY_R &&
+               TP_KEY_L == KEY_L, "tpick key bits must equal tonc KEY_*");
+
+typedef struct {
+  TpState st;
+  uint8_t wp[14];          /* the save's 14 box wallpaper ids         */
+  int     slot;            /* save slot in g_save                     */
+  bool    party_open;      /* party panel (and its OBJ strip) is up   */
+  bool    obj_off;         /* OBJ suspended while the A-menu is up    */
+  char    owner[24];       /* "PICK n <trainer>" panel header         */
+} TpCtx;
+
+static TradeLoc tp_box_loc(const TpState* st, int cell) {
   TradeLoc q;
-  q.kind  = (container < 0) ? TLOC_PARTY : TLOC_BOX;
-  q.pslot = (uint8_t)(container < 0 ? c : 0);
-  q.box   = (uint8_t)(container < 0 ? 0 : container);
-  q.bslot = (uint8_t)(container < 0 ? 0 : c);
+  q.kind = TLOC_BOX; q.pslot = 0; q.box = st->box; q.bslot = (uint8_t)cell;
+  return q;
+}
+static TradeLoc tp_party_loc(int p) {
+  TradeLoc q;
+  q.kind = TLOC_PARTY; q.pslot = (uint8_t)p; q.box = 0; q.bslot = 0;
   return q;
 }
 
-/* One save's ordered multi-pick over the party + 14 PC boxes. A adds/removes (picked
- * mons show their 1-based order), L/R switches container, SELECT stats, START confirms.
- * side 0 = first game (>=1, free length); side 1 = second game (must equal `required`,
- * and the left panel shows the A<->B pairing as it fills). Fills locs[]/sp[]. */
+/* Decode the current box into g_boxmons, mirror species + egg flags into the core, and
+ * (re)upload the OBJ icons. An open party panel loses its strip to load_box, so re-open it. */
+static void tp_load_box(TpCtx* c) {
+  TpState* st = &c->st;
+  assert(st->box < G3_TOTAL_BOXES);
+  read_box_into(g_save, c->slot, st->box);
+  st->egg_mask = 0;
+  for (int i = 0; i < G3_IN_BOX; i++) {
+    st->cell_sp[i] = g_boxmons[i].species;
+    if (g_boxmons[i].species && (g_boxmons[i].isEgg || g_boxmons[i].isBadEgg)) st->egg_mask |= 1u << i;
+  }
+  boxoam_load_box(g_boxmons);
+  if (c->party_open) boxparty_open(g_party);
+}
+
+static void tp_fail(const char* what, const char* path) {
+  show_msg(what, base_name(path));
+  ui_text(6, 100, UI_DIM, "B = back");
+  wait_keys(KEY_B);
+}
+
+/* Load one side's save: parse, party decode (eggs shown but flagged), wallpapers and the
+ * PC's current box. False (message shown) when the save cannot be read or is unknown. */
+static bool tp_load_side(TpCtx* c, int side, const char* path, const BrEntry* e, int required,
+                         const uint16_t* prevSp, int prevN) {
+  assert(c && path && e);
+  assert(side == 0 || side == 1);
+  u32 sz = load_path(path);
+  Gen3SaveInfo info;
+  if (!sz || !gen3_parse_into(g_save, sz, &info, g_sb1) || !info.sb1_ok) { tp_fail("Cannot read save", path); return false; }
+  c->slot = info.slot;
+  gen3_read_saveblock1(g_save, c->slot, g_sb1);
+  TradeLayout L;
+  if (!trade_layout(trade_detect_game(g_save, c->slot, g_sb1), &L)) { tp_fail("Unknown game", path); return false; }
+  uint8_t cb = 0;
+  if (!pc_read_range(g_save, c->slot, 0u, 1u, &cb) || cb >= G3_TOTAL_BOXES) cb = 0;
+  tpick_init(&c->st, side, required, prevSp, prevN, cb);
+  for (int i = 0; i < 6; i++) {
+    bool ok = pk_decode_mon(g_sb1 + L.party_off + i * 100, true, &g_party[i]) && g_party[i].species;
+    if (!ok) g_party[i].species = 0;
+    c->st.party_sp[i] = g_party[i].species;
+    if (ok && (g_party[i].isEgg || g_party[i].isBadEgg)) c->st.party_egg_mask |= (uint8_t)(1u << i);
+  }
+  read_box_wallpapers(c->slot, c->wp);
+  siprintf(c->owner, "PICK %d %.12s", side + 1, e->trainer);
+  c->party_open = c->obj_off = false;
+  return true;
+}
+
+/* Pick pads (order digit) on the grid cells; the cells under an open party panel are skipped. */
+static void tp_pads(const TpCtx* c) {
+  assert(c);
+  assert(c->st.box < G3_TOTAL_BOXES);
+  for (int cell = 0; cell < G3_IN_BOX; cell++) {
+    int col = cell % BV_COLS, row = cell / BV_COLS;
+    if (c->party_open && col <= 4) continue;
+    int o = tpick_order(&c->st, tp_box_loc(&c->st, cell));
+    if (o > 0) boxview_cell_mark(BV_GRID_X + col * BV_CELL_W, BV_GRID_Y + row * BV_CELL_H, o);
+  }
+}
+
+static void tp_panel(const TpCtx* c) {
+  const TpState* st = &c->st;
+  assert(st->cur < G3_IN_BOX);
+  assert(st->pcur <= 6);
+  const PkMon* m = NULL; int slot = -1, order = 0;
+  if (c->party_open) {
+    if (st->pcur < 6 && g_party[st->pcur].species) {
+      m = &g_party[st->pcur]; slot = boxoam_strip_cell(st->pcur);
+      order = tpick_order(st, tp_party_loc(st->pcur));
+    }
+  } else if (g_boxmons[st->cur].species) {
+    m = &g_boxmons[st->cur]; slot = st->cur;
+    order = tpick_order(st, tp_box_loc(st, st->cur));
+  }
+  char pair[24];
+  boxview_trade_panel(m, slot, c->owner, order, tpick_pair_label(st, pair) ? pair : NULL);
+}
+
+static void tp_menu(const TpCtx* c) {
+  const TpState* st = &c->st;
+  assert(st->focus == TF_MENU);
+  assert(st->menu_sel < 3);
+  const char* rows[3]; bool en[3]; char tb[32];
+  tpick_menu_rows(st, rows, en, tb);
+  uint16_t sp = (st->under == TF_PARTY) ? st->party_sp[st->pcur < 6 ? st->pcur : 0] : st->cell_sp[st->cur];
+  boxview_menu(pk_species_name(sp), rows, en, 3, st->menu_sel);
+}
+
+static void tp_footer(const TpCtx* c) {
+  const TpState* st = &c->st;
+  assert(c);
+  assert(st->box < G3_TOTAL_BOXES);
+  if (st->warn) {
+    if (c->party_open) ui_ptext_fit(4, 150, 70, UI_WARN, st->warn);
+    else ui_text(80, 152, UI_WARN, st->warn);
+  } else if (c->party_open) {
+    ui_text(178, 152, UI_DIM, "B:close");
+  } else {
+    ui_text(80, 152, UI_DIM, "A:menu SEL:sum ST:ok");
+  }
+}
+
+/* Everything: backdrop, banner, tabs, grid, pads, party panel, left panel, footer, menu. */
+static void tp_full(const TpCtx* c) {
+  const TpState* st = &c->st;
+  assert(c && st->box < G3_TOTAL_BOXES);
+  assert(st->n <= TP_MAX);
+  char bn[16], dl[16];
+  siprintf(bn, "BOX %d", st->box + 1);
+  tpick_done_label(st, dl);
+  bool ready = tpick_done_ready(st);
+  ui_clear();
+  boxview_wallpaper(c->wp[st->box]);
+  boxview_banner(bn);
+  boxview_tabs(st->focus == TF_TABS ? st->tab : -1, dl, ready);
+  if (!boxoam_icons_available()) boxview_cells_artless(g_boxmons);
+  tp_pads(c);
+  if (c->party_open) {
+    uint8_t ord[6];
+    for (int i = 0; i < 6; i++) ord[i] = (uint8_t)tpick_order(st, tp_party_loc(i));
+    bool on = (st->focus == TF_PARTY) || (st->focus == TF_MENU && st->under == TF_PARTY);
+    boxparty_draw(g_party, ord, on ? st->pcur : -1);
+    boxview_tab_done(false, dl, ready);
+  }
+  tp_panel(c);
+  tp_footer(c);
+  if (st->focus == TF_MENU) tp_menu(c);
+}
+
+static void tp_cursor(const TpCtx* c) {
+  const TpState* st = &c->st;
+  assert(c);
+  assert(st->focus <= TF_MENU);
+  int x, y;
+  switch (st->focus) {
+    case TF_GRID:   boxoam_cursor(st->cur, false); break;
+    case TF_BANNER: boxoam_cursor(0, true); break;
+    case TF_PARTY:  boxparty_tip(st->pcur, &x, &y); boxoam_cursor_xy(x, y); break;
+    default:        boxoam_cursor_hide(); break;      /* tabs and menu: the highlight is the cursor */
+  }
+}
+
+/* Redraw what `dirty` names: a bare cursor/panel/menu change repaints only its piece. */
+static void tp_render(TpCtx* c, uint16_t dirty) {
+  assert(c);
+  if (dirty & (TP_D_GRID | TP_D_PARTY | TP_D_TABS | TP_D_FOOTER)) tp_full(c);
+  else {
+    if (dirty & TP_D_PANEL) tp_panel(c);
+    if ((dirty & TP_D_MENU) && c->st.focus == TF_MENU) tp_menu(c);
+  }
+  bool want_off = (c->st.focus == TF_MENU);
+  if (want_off && !c->obj_off) boxoam_suspend();
+  else if (!want_off && c->obj_off) boxoam_resume();
+  c->obj_off = want_off;
+  tp_cursor(c);
+}
+
+/* The summary screen's icon: the mon's OBJ-VRAM tiles, or the "(no art)" note when artless. */
+static void tp_icon_cb(int x, int y, void* ctx) {
+  int slot = *(const int*)ctx;
+  if (slot >= 0 && boxoam_icons_available()) boxoam_cell_blit(slot, x, y, 0, 0, UI_SCR_W, UI_SCR_H, false);
+  else ui_text(28, 42, UI_DIM, "(no art)");
+}
+
+static void tp_summary(const TpCtx* c) {
+  assert(c);
+  assert(c->st.cur < G3_IN_BOX);
+  TradeLoc q;
+  if (!tpick_cur_loc(&c->st, &q)) return;
+  const PkMon* m = (q.kind == TLOC_PARTY) ? &g_party[q.pslot] : &g_boxmons[q.bslot];
+  int slot = (q.kind == TLOC_PARTY) ? boxoam_strip_cell(q.pslot) : (int)q.bslot;
+  boxoam_suspend();
+  pls_inspect_icon(m, tp_icon_cb, &slot);
+  boxoam_resume();
+}
+
+/* Run an action the core asked for. Returns extra dirty bits; *done = 1 picked, 2 cancelled. */
+static uint16_t tp_dispatch(TpCtx* c, TpAct act, int* done) {
+  assert(c && done);
+  assert((int)act <= TA_CANCEL);
+  switch (act) {
+    case TA_LOAD_BOX:    tp_load_box(c); break;
+    case TA_OPEN_PARTY:  c->party_open = true; boxparty_open(g_party); break;
+    case TA_CLOSE_PARTY: boxparty_close(); c->party_open = false; break;
+    case TA_SUMMARY:     tp_summary(c); return TP_D_GRID;     /* the summary overwrote the bitmap */
+    case TA_DONE:        *done = 1; break;
+    case TA_CANCEL:      *done = 2; break;
+    default:             break;
+  }
+  return 0;
+}
+
+/* One save's ordered multi-pick over the PC boxes + party panel (see tpick_core.h for the
+ * keys). side 0 = first game (>=1, free length); side 1 = second game (must equal `required`;
+ * the left panel shows the pairing). Fills locs, sp and pcount; false = backed out. */
 static bool trade_pick_list(int side, const char* path, const BrEntry* e,
                             TradeLoc locs[], uint16_t sp[], int* pcount, int required,
                             const uint16_t* prevSp, int prevN) {
-  u32 sz = load_path(path);
-  Gen3SaveInfo info;
-  if (!sz || !gen3_parse_into(g_save, sz, &info, g_sb1) || !info.sb1_ok) {
-    show_msg("Cannot read save", base_name(path)); ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
-    return false;
-  }
-  int slot = info.slot;
-  gen3_read_saveblock1(g_save, slot, g_sb1);
-  TradeGame g = trade_detect_game(g_save, slot, g_sb1);
-  TradeLayout L;
-  if (!trade_layout(g, &L)) {
-    show_msg("Unknown game", base_name(path)); ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
-    return false;
-  }
-  bool poc[6];                                   /* party occupancy (decoded once) */
-  for (int i = 0; i < 6; i++)
-    poc[i] = pk_decode_mon(g_sb1 + L.party_off + i * 100, true, &g_party[i]) &&
-             g_party[i].species && !g_party[i].isEgg && !g_party[i].isBadEgg;
-
-  int container = -1, cur = 0;                    /* -1 = party, 0..13 = PC box */
+  TpCtx c;
   *pcount = 0;
-  bool dirty = true;
-  const char* warn = NULL;
-
-  for (;;) {
-    int cells = (container < 0) ? 6 : G3_IN_BOX;
-    if (dirty) {
-      ui_clear();
-      char hdr[36];
-      if (container < 0) siprintf(hdr, "%s  PARTY", side == 0 ? "PICK 1" : "PICK 2");
-      else               siprintf(hdr, "%s  BOX %d", side == 0 ? "PICK 1" : "PICK 2", container + 1);
-      ui_text(2, 0, UI_TITLE, hdr);
-      { char cnt[12];
-        if (side == 0) siprintf(cnt, "%d", *pcount);
-        else           siprintf(cnt, "%d/%d", *pcount, required);
-        ui_text(202, 0, *pcount ? UI_OK : UI_DIM, cnt); }
-
-      /* left panel: side 0 = running list; side 1 = the A<->B pairing */
-      ui_panel(0, 12, 90, 132, UI_PANEL, UI_BORDER);
-      ui_text(4, 15, UI_TITLE, side == 0 ? "PICKED" : "A > B");
-      int prows = (side == 0) ? *pcount : prevN;
-      for (int i = 0; i < prows && i < TRADE_UI_MAX; i++) {
-        int y = 28 + i * 14;
-        if (side == 0) {
-          char ix[4]; siprintf(ix, "%d", i + 1); ui_text(3, y + 4, UI_DIM, ix);
-          draw_mon16(20, y, sp[i]);
-        } else {
-          draw_mon16(2, y, prevSp[i]);
-          ui_text(22, y + 4, UI_DIM, ">");
-          if (i < *pcount) draw_mon16(34, y, sp[i]);
-          else             ui_text(34, y + 4, UI_WARN, "?");
-        }
-      }
-
-      /* right grid: 6 cols (party = 1 row, box = 5 rows), picked cells badged */
-      for (int c = 0; c < cells; c++) {
-        int col = c % 6, row = c / 6, cx = 98 + col * 23, cy = 30 + row * 22;
-        const PkMon* m = (container < 0) ? &g_party[c] : &g_boxmons[c];
-        bool occ = (container < 0) ? poc[c] : (m->species && !m->isEgg && !m->isBadEgg);
-        if (c == cur) m3_frame(cx - 2, cy - 2, cx + 17, cy + 17, UI_TITLE);
-        if (!occ) continue;
-        draw_mon16(cx, cy, m->species);
-        TradeLoc q = tloc_of(container, c);
-        int at = tloc_find(locs, *pcount, &q);
-        if (at >= 0) { char b[4]; siprintf(b, "%d", at + 1);
-                       m3_frame(cx - 1, cy - 1, cx + 16, cy + 16, UI_OK);
-                       ui_text(cx, cy, UI_OK, b); }
-      }
-      ui_text(2, FOOT_Y, warn ? UI_WARN : UI_DIM, warn ? warn : "A add L/R box SEL st START");
-      dirty = false; warn = NULL;
-    }
-    vsync();
+  if (!tp_load_side(&c, side, path, e, required, prevSp, prevN)) return false;
+  boxoam_enter();
+  tp_load_box(&c);
+  int done = 0, tick = 0, frame = 0, bob = 0;
+  tp_render(&c, TP_D_GRID);
+  while (!done) {
+    boxoam_commit();
+    vsync(); sfx_tick();
+    if (++tick >= 32) { tick = 0; frame ^= 1; bob ^= 1; boxoam_set_frame(frame); boxoam_set_bob(bob); }
     u16 mv  = key_repeat(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
-    u16 hit = key_hit(KEY_A | KEY_B | KEY_L | KEY_R | KEY_START | KEY_SELECT);
-    if (!mv && !hit) continue;
-    dirty = true;
-
-    if (hit & KEY_B) return false;
-    else if (hit & KEY_START) {
-      if (*pcount < 1) { warn = "Pick >=1 mon!"; continue; }
-      if (side == 1 && *pcount != required) { warn = "Match the count!"; continue; }
-      return true;
-    }
-    else if (hit & (KEY_L | KEY_R)) {
-      container = (hit & KEY_R) ? (container + 1 > 13 ? -1 : container + 1)
-                                : (container - 1 < -1 ? 13 : container - 1);
-      if (container >= 0) read_box_into(g_save, slot, container);
-      cur = 0;
-    }
-    else if (hit & KEY_SELECT) {
-      const PkMon* m = (container < 0) ? &g_party[cur] : &g_boxmons[cur];
-      bool occ = (container < 0) ? poc[cur] : (m->species && !m->isEgg && !m->isBadEgg);
-      if (occ) pls_inspect(m);
-    }
-    else if (hit & KEY_A) {
-      const PkMon* m = (container < 0) ? &g_party[cur] : &g_boxmons[cur];
-      bool occ = (container < 0) ? poc[cur] : (m->species && !m->isEgg && !m->isBadEgg);
-      TradeLoc q = tloc_of(container, cur);
-      int at = tloc_find(locs, *pcount, &q);
-      if (at >= 0) {                              /* remove -> compact the ordered list */
-        for (int i = at; i < *pcount - 1; i++) { locs[i] = locs[i + 1]; sp[i] = sp[i + 1]; }
-        (*pcount)--;
-      } else if (!occ)                       warn = "Empty slot";
-      else if (side == 1 && *pcount >= required) warn = "Have enough";
-      else if (*pcount >= TRADE_UI_MAX)          warn = "Max reached";
-      else { locs[*pcount] = q; sp[*pcount] = m->species; (*pcount)++; }
-    }
-    else {                                        /* d-pad move within the grid */
-      if (mv & KEY_LEFT)       { if (cur > 0) cur--; }
-      else if (mv & KEY_RIGHT) { if (cur < cells - 1) cur++; }
-      else if (mv & KEY_UP)    { if (cur >= 6) cur -= 6; }
-      else if (mv & KEY_DOWN)  { if (cur + 6 < cells) cur += 6; }
-    }
+    u16 hit = key_hit(KEY_A | KEY_B | KEY_SELECT | KEY_START | KEY_L | KEY_R);
+    TpAct act;
+    uint16_t dirty = tpick_key(&c.st, hit, mv, &act);
+    dirty |= tp_dispatch(&c, act, &done);
+    if (dirty) { tp_render(&c, dirty); if (act == TA_LOAD_BOX) { frame = 0; tick = 0; } }
   }
+  boxoam_exit();
+  if (done != 1) return false;
+  *pcount = c.st.n;
+  for (int i = 0; i < c.st.n; i++) { locs[i] = c.st.locs[i]; sp[i] = c.st.sp[i]; }
+  return true;
 }
 
 static bool trade_confirm_multi(const BrEntry* a, const BrEntry* b, const TradeResult tr[], int n) {

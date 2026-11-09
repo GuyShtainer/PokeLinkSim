@@ -12,6 +12,7 @@
  */
 #include <tonc.h>
 #include <string.h>
+#include <assert.h>
 #include "box_party.h"
 #include "box_oam.h"
 #include "box_view.h"
@@ -73,6 +74,8 @@
 
 /* Physical bbox (inclusive) of party index idx: 0 = the offset tile, 1..5 = column rows. */
 static void tile_pos(int idx, int* x0, int* y0, int* x1, int* y1) {
+  assert(idx >= 0 && idx < 6);
+  assert(x0 && y0 && x1 && y1);
   if (idx == 0) { *x0 = S1_X0; *x1 = S1_X1; *y0 = S1_Y0; *y1 = S1_Y1; return; }
   *x0 = COL_X0; *x1 = COL_X1;
   *y0 = COL_Y0 + (idx - 1) * SLOT_H;
@@ -80,6 +83,8 @@ static void tile_pos(int idx, int* x0, int* y0, int* x1, int* y1) {
 }
 
 void boxparty_tip(int sel, int* x, int* y) {
+  assert(x && y);
+  assert(sel >= 0 && sel <= BP_CANCEL);
   if (sel >= BP_CANCEL) { *x = CANCEL_X0 + 6; *y = CANCEL_Y0 + 6; return; }
   int x0, y0, x1, y1;
   tile_pos(sel < 0 ? 0 : sel, &x0, &y0, &x1, &y1);
@@ -89,6 +94,8 @@ void boxparty_tip(int sel, int* x, int* y) {
 /* Retail's 3-tone bevelled blue plate (PokeDNA pcp_fill_plate): light top row + left
  * column, mid main fill, darker right column. (x0,y0)-(x1,y1) = the tile's outer box. */
 static void fill_plate(int x0, int y0, int x1) {
+  assert(x1 > x0 + 2);
+  assert(y0 >= 0 && y0 + 21 < 160);
   m3_rect(x0 + 1, y0 + 2,  x1,     y0 + 12, C_TILE_MID);
   m3_rect(x0 + 1, y0 + 12, x1,     y0 + 21, C_TILE_HI);
   m3_line(x0 + 1, y0 + 1,  x1 - 1, y0 + 1,  C_TILE_HI);
@@ -100,6 +107,8 @@ static void fill_plate(int x0, int y0, int x1) {
 
 /* A party member without an icon: an original name chip (EGG chip for eggs). */
 static void tile_chip(int x0, int y0, int x1, const PkMon* p) {
+  assert(p && p->species);
+  assert(x1 > x0);
   int cw = (x1 - x0 + 1) - 2, cy = y0 + 5;
   if (p->isEgg || p->isBadEgg) ui_name_chip(x0 + 1, cy, cw, 12, 0x2A7A, 0x0000, "EGG");
   else ui_name_chip(x0 + 1, cy, cw, 12, UI_PANEL, UI_TEXT, pk_species_name(p->species));
@@ -108,6 +117,8 @@ static void tile_chip(int x0, int y0, int x1, const PkMon* p) {
 /* The icon from the borrowed slot's VRAM tiles at retail's fixed anchor (-1,-8): 1 px of
  * overflow left/right/bottom, up to 8 px above, bounded only by the panel top. */
 static bool tile_icon(int idx, int x0, int y0, int x1, int y1) {
+  assert(idx >= 0 && idx < 6);
+  assert(x1 > x0 && y1 > y0);
   int cell = boxoam_strip_cell(idx);
   if (cell < 0) return false;
   int cy0 = y0 + ICON_DY; if (cy0 < 0) cy0 = 0;
@@ -116,6 +127,8 @@ static bool tile_icon(int idx, int x0, int y0, int x1, int y1) {
 }
 
 static void draw_slot(int idx, const PkMon* p, int order, bool selected) {
+  assert(idx >= 0 && idx < 6);
+  assert(order >= 0 && order <= 8);
   int x0, y0, x1, y1;
   tile_pos(idx, &x0, &y0, &x1, &y1);
   m3_frame(x0, y0, x1 + 1, y1 + 1, selected ? C_CURSOR : C_TILE_BORDER);
@@ -127,6 +140,8 @@ static void draw_slot(int idx, const PkMon* p, int order, bool selected) {
 
 /* "CANCEL" at 1 px tighter advance per glyph (36 px -> 30, exactly the pill interior). */
 static void draw_tight(int x, int y, u16 ink, const char* s) {
+  assert(s);
+  assert(x >= 0 && y >= 0);
   char t[2] = { 0, 0 };
   while (*s) {
     t[0] = *s++;
@@ -166,6 +181,8 @@ static void draw_panel(void) {
 
 /* Is grid slot s lent to a party tile? (Its VRAM tiles then hold a party icon.) */
 static bool slot_lent(int s) {
+  assert(s >= 0 && s < BV_COLS * BV_ROWS);
+  assert(BV_COLS * BV_ROWS == 30);
   for (int i = 0; i < 6; i++) if (boxoam_strip_cell(i) == s) return true;
   return false;
 }
@@ -181,6 +198,8 @@ static void restore_sliver(void) {
 }
 
 void boxparty_open(const PkMon pty[6]) {
+  assert(pty);
+  assert(OCCLUDE_X1 > BP_PANEL_X0);
   boxoam_strip_open(BP_PANEL_X0, OCCLUDE_X1);
   boxoam_strip_slot1(0, 0, &pty[0]);
   for (int i = 1; i < 6; i++) boxoam_strip_slot(i - 1, 0, 0, &pty[i]);
@@ -189,6 +208,8 @@ void boxparty_open(const PkMon pty[6]) {
 void boxparty_close(void) { boxoam_strip_close(); }
 
 void boxparty_draw(const PkMon pty[6], const uint8_t ord[6], int sel) {
+  assert(pty && ord);
+  assert(sel >= -1 && sel <= BP_CANCEL);
   restore_sliver();
   draw_panel();
   for (int i = 0; i < 6; i++) draw_slot(i, &pty[i], ord[i], sel == i);
