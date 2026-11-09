@@ -424,7 +424,15 @@ static void render_save_panel(int px, int py, int ph, const BrEntry* e, bool act
 
   /* party as a strip of 16x16 icons (level under each) */
   int nshow = e->party_n > 6 ? 6 : e->party_n;
+  int ord[6];                                  /* icons read in ascending ROM-file order (one FAT walk) */
   for (int i = 0; i < nshow; i++) {
+    uint32_t k = romart_icon_offset(e->pspecies[i], false);
+    int j = i;
+    while (j > 0 && romart_icon_offset(e->pspecies[ord[j - 1]], false) > k) { ord[j] = ord[j - 1]; j--; }
+    ord[j] = i;
+  }
+  for (int n = 0; n < nshow; n++) {
+    int i = ord[n];
     draw_mon16(px + 2 + i * 19, y, e->pspecies[i]);
     siprintf(line, "%d", e->plevel[i]);
     ui_text(px + 2 + i * 19, y + 16, UI_DIM, line);

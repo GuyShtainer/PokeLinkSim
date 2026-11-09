@@ -25,6 +25,10 @@
 
 /* ---- IWRAM .bss state (plan section 1b; EWRAM has no room) ---- */
 static FIL       s_fil;
+/* FatFs fast-seek link map for s_fil (ffconf FF_USE_FASTSEEK): without it every backward seek
+ * re-walks the FAT chain from the file start (7+ FAT sector reads on a 16 MB ROM). 32 DWORDs =
+ * 15 fragments, EWRAM; a ROM more fragmented than that keeps the (correct, slower) chain walk. */
+static uint32_t  s_cltbl[32] __attribute__((section(".sbss")));
 static bool      s_fil_open = false;
 static RomCtx    s_rc;
 static RomMon    s_rm;
@@ -35,7 +39,9 @@ static uint8_t   s_palid[RA_ROWS];
 static uint16_t  s_pals[ROM_MON_PALS][16];
 static uint16_t  s_wp_map[ROM_WP_MAP_ENTRIES];                 /* verified tilemap, 720 B */
 static uint16_t  s_wp_tile[64] __attribute__((aligned(4)));    /* one expanded 8x8 tile    */
-static uint8_t   s_stage[ROM_MON_ICON_BYTES] __attribute__((aligned(4)));
+/* The icon read buffer lives in EWRAM (.sbss): it is only copied out (to VRAM / the draw), and keeping
+ * it out of IWRAM holds the new-IWRAM budget with FIL.cltbl added. */
+static uint8_t   s_stage[ROM_MON_ICON_BYTES] __attribute__((aligned(4), section(".sbss")));
 static RaStatus  s_status = RA_NONE;
 static char      s_label[16] = "none";
 
@@ -98,6 +104,13 @@ bool romart_open(const char* path) {
   if (!path || !path[0]) return false;
   if (f_open(&s_fil, path, FA_READ) != FR_OK) { s_status = RA_MISSING; log_line("romart: cannot open %s", path); return false; }
   s_fil_open = true;
+  s_cltbl[0] = 32;
+  s_fil.cltbl = s_cltbl;
+  if (f_lseek(&s_fil, CREATE_LINKMAP) != FR_OK) {
+    s_fil.cltbl = 0;
+    log_line("romart: ROM too fragmented for a fast-seek map (%u entries), slow seeks", (unsigned)s_cltbl[0]);
+    f_lseek(&s_fil, 0);
+  }
   if (!rom_open(&s_rc, romart_read_cb, 0, (uint32_t)f_size(&s_fil)) || !open_assets()) {
     log_line("romart: %s is not a supported Pokemon ROM", path);
     romart_close();
