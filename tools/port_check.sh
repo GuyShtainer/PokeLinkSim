@@ -62,12 +62,26 @@ row source/rom_lz77.c      38 137 source/map_render.c     45 144
 row source/rom_lz77.c     139 142 source/map_render.c    202 205
 row source/rom_lz77.c     144 146 source/map_render.c    236 238
 
+# --- L3 pc-picker: the proportional 5x7 face + text group (ui.c), all verbatim ---
+row source/ui_font.c   2 118 source/ui_font.c  1 117
+row source/ui_font.h   2  63 source/ui_font.h  1  62
+row source/ui_ascii.c  2  39 source/ui_ascii.c 1  38
+row source/ui_ascii.h  2  42 source/ui_ascii.h 1  41
+row source/ui.c      299 301 source/ui.c     129 131
+row source/ui.c      304 376 source/ui.c     338 410
+row source/ui.c      379 395 source/ui.c     602 618
+# arrow cursor arrays: the weak attribute dropped and the two symbols renamed (definition lines only).
+row source/box_oam.c  99 137 source/art_fallbacks.c 270 308 '(arrow_cursor_pal|arrow_cursor_tiles|hand_oam_pal|hand_oam_cursor_tiles)\['
+
 eof source/rom_map.c 562; eof source/rom_map.h 348; eof source/rom_mon.c 329; eof source/rom_mon.h 174
 eof source/rom_wallpaper.c 335; eof source/rom_wallpaper.h 211; eof source/rom_hand.c 133; eof source/rom_hand.h 138
 eof source/rom_lz77.c 146
+eof source/ui_font.c 118; eof source/ui_font.h 63; eof source/ui_ascii.c 39; eof source/ui_ascii.h 42
 gap source/rom_map.c 1; gap source/rom_map.h 1; gap source/rom_mon.c 1; gap source/rom_mon.h 1
 gap source/rom_wallpaper.c 1; gap source/rom_wallpaper.h 1; gap source/rom_hand.c 1; gap source/rom_hand.h 1
 gap source/rom_lz77.c 1 2 3 4 37 138 143
+gap source/ui_font.c 1; gap source/ui_font.h 1; gap source/ui_ascii.c 1; gap source/ui_ascii.h 1
+gap source/ui.c 298 302 303 377 378
 
 echo "port_check: $rows rows, $([ $fail -eq 0 ] && echo clean || echo FAILED)"
 exit $fail

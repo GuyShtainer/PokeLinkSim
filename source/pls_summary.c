@@ -11,6 +11,7 @@
 #include <tonc.h>
 #include <stdio.h>
 #include <string.h>
+#include <assert.h>
 
 #include "pls_summary.h"
 #include "ui.h"
@@ -81,6 +82,10 @@ static void summary_bg(void) {
     fill_rect(0, b * 10, UI_SCR_W, 10, RGB15(6 - b / 5, 11 - b / 3, 22 - b / 2));
 }
 
+/* Icon source for the current pls_inspect_icon() call (NULL = the compiled RGB15 table). */
+static PlsIconFn s_icon_fn = NULL;
+static void*     s_icon_ctx = NULL;
+
 /* shared portrait column (all cards): framed icon, dex no, name, Lv + sex, species,
  * type text, egg/shiny/pokerus tag. */
 static void draw_left(const PkMon* p) {
@@ -90,9 +95,15 @@ static void draw_left(const PkMon* p) {
     int t = yy - 14; if (t > 63) t = 63;
     fill_rect(12, yy, 68, 1, RGB15(16 - t * 6 / 63, 22 - t * 6 / 63, 30 - t * 4 / 63));
   }
-  const u16* icon = mon_icon_for(p->species);
-  if (icon) ui_icon32(30, 30, icon);
-  else ui_text(28, 42, UI_DIM, "(no art)");
+  assert(p);
+  assert(s_icon_fn != NULL || s_icon_ctx == NULL);
+  if (s_icon_fn) {
+    s_icon_fn(30, 30, s_icon_ctx);               /* caller draws (e.g. from OBJ VRAM, or the text tag) */
+  } else {
+    const u16* icon = mon_icon_for(p->species);
+    if (icon) ui_icon32(30, 30, icon);
+    else ui_text(28, 42, UI_DIM, "(no art)");
+  }
   if (p->isShiny) ui_text(70, 16, C_HOT, "*");
 
   char buf[40];
@@ -245,16 +256,21 @@ static void render_card(const PkMon* p, int card) {
   ui_text(2, 152, UI_DIM, "L/R card   B back");
 }
 
-void pls_inspect(const PkMon* p) {
+void pls_inspect_icon(const PkMon* p, PlsIconFn icon, void* ctx) {
+  assert(icon != NULL || ctx == NULL);               /* a context only travels with a callback */
+  assert(s_icon_fn == NULL);                         /* not re-entrant */
   if (!p || p->species == 0) return;
+  s_icon_fn = icon; s_icon_ctx = ctx;
   int card = 0; bool dirty = true;
   while (1) {
     if (dirty) { render_card(p, card); dirty = false; }
     s_vsync();
     u16 hit = key_hit(KEY_LEFT | KEY_RIGHT | KEY_B | KEY_SELECT);
     if (!hit) continue;
-    if (hit & (KEY_B | KEY_SELECT)) return;
+    if (hit & (KEY_B | KEY_SELECT)) { s_icon_fn = NULL; s_icon_ctx = NULL; return; }
     else if (hit & KEY_LEFT)  { card = (card + NCARDS - 1) % NCARDS; dirty = true; }
     else if (hit & KEY_RIGHT) { card = (card + 1) % NCARDS; dirty = true; }
   }
 }
+
+void pls_inspect(const PkMon* p) { pls_inspect_icon(p, NULL, NULL); }

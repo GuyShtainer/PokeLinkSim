@@ -83,3 +83,4 @@ __pycache__/
 
 # expected parse hex derived from save fixtures (one is a real save) - local only
 tests/fixtures/info_hex/
+/tests/host_tpick

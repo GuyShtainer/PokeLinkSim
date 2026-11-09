@@ -125,4 +125,20 @@ void ui_icon16_mono(int x, int y, const u16* icon);
  * `out` must hold at least max_cols*4 + 1 bytes to be safe. */
 void ui_truncate(char* out, const char* in, int max_cols);
 
+
+/* ---- proportional 5x7 face (ported from PokeDNA; see ui_font.h) ---------- */
+/* Width of `s` in pixels if drawn with ui_ptext. */
+int ui_ptext_w(const char* s);
+/* Draw `s` at (x,y) in the proportional face; returns the x after the last glyph. */
+int ui_ptext(int x, int y, u16 ink, const char* s);
+/* Draw `s` clipped to `maxw` px (a trailing '~' marks truncation); returns drawn width. */
+int ui_ptext_fit(int x, int y, int maxw, u16 ink, const char* s);
+/* Right-aligned: the text ends at x = `right`. */
+int ui_ptext_right(int right, int y, u16 ink, const char* s);
+/* Solid rectangle [x,x+w) x [y,y+h). */
+void ui_fill_rect(int x, int y, int w, int h, u16 color);
+/* Artless name chip: a bordered w*h box with the species name in the 5x7 face
+ * (clean prefix, no '~'). */
+void ui_name_chip(int x, int y, int w, int h, u16 bg, u16 ink, const char* name);
+
 #endif /* UI_H */
