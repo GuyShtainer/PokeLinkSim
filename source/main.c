@@ -2109,7 +2109,7 @@ static void app_settings(void) {
         ui_text_sel(6, y, 228, s, link, labels[i]);
         ui_text(232 - (int)strlen(val) * 8, y, s ? sel_bar_ink() : g_theme.accent, val);
       }
-      ui_hint_bar("<> change   A pick ROM", "SEL no ROM  B back");
+      ui_hint_bar("<> change  A pick ROM", "B back");
       ui_overlay();
       dirty = false;
     }
