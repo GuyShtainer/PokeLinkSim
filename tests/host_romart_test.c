@@ -945,6 +945,7 @@ static void syn_garbage_opens(void) {
 
 /* ======================= gate summary: one line per ROM ======================= */
 static int sum_fails = 0;
+static int sum_skips = 0;
 static void sum_chk(const char* name, const char* what, int cond) {
   if (!cond) { printf("FAIL [%s] %s\n", name, what); sum_fails++; }
 }
@@ -985,7 +986,7 @@ static void sum_rom(const char* dir, const char* name, int expect_hand) {
   char path[512];
   snprintf(path, sizeof path, "%s/%s.gba", dir, name);
   FILE* f = fopen(path, "rb");
-  if (!f) { printf("SUMMARY %-9s SKIP (no ROM)\n", name); return; }
+  if (!f) { printf("SUMMARY %-9s SKIP (no ROM)\n", name); sum_skips++; return; }
   SumFile sf = { f }; RomCtx rc; RomMon rm; RomWallpaper rw; RomHand rh;
   fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
   if (sz < 0 || !rom_open(&rc, sum_read, &sf, (uint32_t)sz)) {
@@ -1020,6 +1021,11 @@ int main(int argc, char** argv) {
   sum_rom(dir, "Emerald", 1); sum_rom(dir, "FireRed", 1); sum_rom(dir, "LeafGreen", 1);
   sum_rom(dir, "Ruby", 0);    sum_rom(dir, "Sapphire", 0);
   g_total_fail += sum_fails;
+  if (sum_skips && !getenv("PLS_ALLOW_SKIP")) {
+    printf("host_romart: %d of 5 ROMs missing under %s -- the gate needs all five "
+           "(PLS_ALLOW_SKIP=1 runs synthetic-only)\n", sum_skips, dir);
+    return 2;
+  }
   printf(g_total_fail ? "host_romart: %d FAILURE(S)\n" : "OK: host_romart (%d failures)\n", g_total_fail);
   return g_total_fail ? 1 : 0;
 }
