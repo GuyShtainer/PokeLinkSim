@@ -7,6 +7,7 @@
 #include <tonc.h>
 #include <stdio.h>
 #include <string.h>
+#include <assert.h>
 
 #include "box_view.h"
 #include "ui.h"
@@ -123,6 +124,31 @@ void boxview_panel(const PkMon* p, int icon_slot, const char* owner, int nchosen
 
 /* ---- trade picker chrome ------------------------------------------------------- */
 
+/* Break point of a pairing label that is too wide for the panel: after "next:" or "for", so
+ * the species name (the long part) gets a line of its own. -1 = no break point. */
+static int pair_break(const char* s) {
+  assert(s);
+  for (int i = 1; s[i]; i++) {
+    if (s[i] != ' ') continue;
+    if (s[i - 1] == ':') return i;
+    if (i >= 3 && s[i - 3] == 'f' && s[i - 2] == 'o' && s[i - 1] == 'r') return i;
+  }
+  return -1;
+}
+
+/* The side-1 pairing line at y92; wraps to a second line (y101) when it would not fit. */
+static void draw_pair(const char* label) {
+  assert(label && label[0]);
+  int at = (ui_ptext_w(label) > 68) ? pair_break(label) : -1;
+  if (at < 0) { ui_ptext_fit(4, 92, 68, UI_TITLE, label); return; }
+  char head[16];
+  int n = at < (int)sizeof head - 1 ? at : (int)sizeof head - 1;
+  memcpy(head, label, (size_t)n);
+  head[n] = 0;
+  ui_ptext_fit(4, 92, 68, UI_TITLE, head);
+  ui_ptext_fit(4, 101, 68, UI_TITLE, label + at + 1);
+}
+
 /* adapted from PokeDNA pdna_box.c draw_tab L378: active reads bright, inactive dim; widths
  * and the label inks are ours (`dim_label` greys a tab whose action is not available yet). */
 static void draw_tab(int x, int w, const char* label, bool active, bool dim_label) {
@@ -157,7 +183,8 @@ void boxview_trade_panel(const PkMon* p, int icon_slot, const char* owner, int o
   if (!p || p->species == 0) { ui_ptext(22, 38, UI_DIM, "(empty)"); return; }
   panel_icon(icon_slot, 22, 25, false);
 
-  ui_ptext_fit(4, 60, 68, UI_TEXT, p->nickname[0] ? p->nickname : pk_species_name(p->species));
+  bool egg = p->isEgg || p->isBadEgg;
+  ui_ptext_fit(4, 60, 68, UI_TEXT, egg ? "EGG" : (p->nickname[0] ? p->nickname : pk_species_name(p->species)));
   char buf[24]; int n = 0;
   buf[n++] = 'L'; buf[n++] = 'v';
   n += siprintf(buf + n, "%u", (unsigned)p->level);
@@ -166,7 +193,7 @@ void boxview_trade_panel(const PkMon* p, int icon_slot, const char* owner, int o
   buf[n] = 0;
   ui_ptext_fit(4, 70, 68, order > 0 ? UI_OK : UI_TEXT, buf);
   ui_ptext_fit(4, 80, 68, UI_DIM, p->heldItem ? pk_item_name(p->heldItem) : "-");
-  if (pair_label && pair_label[0]) ui_ptext_fit(4, 92, 68, UI_TITLE, pair_label);
+  if (pair_label && pair_label[0]) draw_pair(pair_label);
 }
 
 /* adapted from PokeDNA pdna_main.c app_mon_menu render L6438-6460 (x138, 100 wide; rows 13 px;

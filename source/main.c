@@ -1639,6 +1639,7 @@ static bool trade_pick_list(int side, const char* path, const BrEntry* e,
     if (++tick >= 32) { tick = 0; frame ^= 1; bob ^= 1; boxoam_set_frame(frame); boxoam_set_bob(bob); }
     u16 mv  = key_repeat(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
     u16 hit = key_hit(KEY_A | KEY_B | KEY_SELECT | KEY_START | KEY_L | KEY_R);
+    if (!hit && !mv) continue;                       /* a warning lasts until the next key */
     TpAct act;
     uint16_t dirty = tpick_key(&c.st, hit, mv, &act);
     dirty |= tp_dispatch(&c, act, &done);
