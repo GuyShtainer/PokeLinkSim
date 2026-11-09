@@ -3,6 +3,10 @@
 
 usage: stack_chain.py BUILD_DIR ROOT [--edge caller=callee]... [--set func=bytes]...
 
+Defaults (override with --set): vsnprintf=1100 siprintf=950 (newlib frames the .ci
+files cannot see). Reachable functions with no frame size are printed as ``unsized:``;
+a .ci older than its .o is warned about (stale callgraph).
+
 Parses BUILD_DIR/*.ci (VCG ``node:``/``edge:`` records, produced by
 ``make STACKINFO=1``), merges nodes across translation units (``file:func``
 titles resolve by short name), and prints the longest-frame-sum path from ROOT.
@@ -21,6 +25,7 @@ from pathlib import Path
 NODE_RE = re.compile(r'^node: \{ title: "([^"]+)" label: "([^"]*)"')
 EDGE_RE = re.compile(r'^edge: \{ sourcename: "([^"]+)" targetname: "([^"]+)"')
 BYTES_RE = re.compile(r'(\d+) bytes')
+DEFAULT_FRAMES = {"vsnprintf": 1100, "siprintf": 950}
 
 
 def short_name(title: str) -> str:
@@ -36,6 +41,10 @@ def load_graph(build_dir: Path) -> tuple[dict[str, int], dict[str, list[str]]]:
     if not files:
         raise SystemExit(f"no .ci files in {build_dir} (build with STACKINFO=1)")
     for path in files:
+        obj = path.with_name(path.name.split(".")[0] + ".o")
+        if obj.exists() and obj.stat().st_mtime > path.stat().st_mtime + 2.0:
+            print(f"warning: {path.name} is older than {obj.name} (stale; rebuild with STACKINFO=1)",
+                  file=sys.stderr)
         for line in path.read_text(errors="replace").splitlines():
             node = NODE_RE.match(line)
             if node:
@@ -53,8 +62,9 @@ def load_graph(build_dir: Path) -> tuple[dict[str, int], dict[str, list[str]]]:
 
 
 def worst_chain(root: str, frames: dict[str, int], callees: dict[str, list[str]],
-                cuts: list[str]) -> tuple[int, list[str]]:
+                cuts: list[str] | None = None) -> tuple[int, list[str]]:
     """Longest path from root by summed frames; back edges are cut and appended to cuts."""
+    cuts = [] if cuts is None else cuts
     memo: dict[str, tuple[int, list[str]]] = {}
     on_stack: set[str] = set()
 
@@ -78,6 +88,18 @@ def worst_chain(root: str, frames: dict[str, int], callees: dict[str, list[str]]
     return visit(root)
 
 
+def reachable(root: str, callees: dict[str, list[str]]) -> set[str]:
+    """All function names reachable from root (iterative, cycle-safe)."""
+    seen = {root}
+    todo = [root]
+    while todo:
+        for callee in callees.get(todo.pop(), []):
+            if callee not in seen:
+                seen.add(callee)
+                todo.append(callee)
+    return seen
+
+
 def main(argv: list[str]) -> int:
     """CLI entry point."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -91,6 +113,8 @@ def main(argv: list[str]) -> int:
     for spec in args.edge:
         caller, _, callee = spec.partition("=")
         callees.setdefault(caller, []).append(callee)
+    for func, size in DEFAULT_FRAMES.items():
+        frames.setdefault(func, size)
     for spec in args.overrides:
         func, _, size = spec.partition("=")
         frames[func] = int(size)
@@ -98,6 +122,7 @@ def main(argv: list[str]) -> int:
         raise SystemExit(f"root {args.root!r} has no frame in the graph")
     cuts: list[str] = []
     total, chain = worst_chain(args.root, frames, callees, cuts)
+    print("unsized: " + " ".join(sorted(reachable(args.root, callees) - frames.keys())))
     for cut in sorted(set(cuts)):
         print(f"cycle cut: {cut}")
     for entry in chain:
