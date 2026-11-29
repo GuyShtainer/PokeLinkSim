@@ -82,3 +82,17 @@ __pycache__/
 # expected parse hex derived from save fixtures (one is a real save) - local only
 tests/fixtures/info_hex/
 /tests/host_tpick
+
+# Status folders, maps, hours log, the new handoff and its scripts (the /shift system, 2026-11-29):
+# full of Guy's words and internal notes, so local only, like docs/HANDOFF.md
+/CLAUDE.md
+docs/status/
+docs/map/
+docs/archive/
+docs/hours.tsv
+docs/progress.html
+/tools/status_check.py
+/tools/map_check.py
+/tools/mkmap.py
+/tools/mkprogress.py
+/tools/hooks/
