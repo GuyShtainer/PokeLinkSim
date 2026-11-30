@@ -90,8 +90,8 @@ step "nm: record + salt, stamp == file size == __rom_end__ (stock, vsd)"
 for pair in "PokeLinkSim-artless.elf PokeLinkSim-artless.gba" "PokeLinkSim-vsd.elf PokeLinkSim-vsd.gba"; do
   set -- $pair
   syms="$(arm-none-eabi-nm "$1")"
-  echo "$syms" | grep -q ' g_pls_fuse$'
-  echo "$syms" | grep -q ' g_pls_stamp_salt$'
+  grep -q ' g_pls_fuse$' <<<"$syms"            # here-strings: grep -q closing early broke the echo pipe under pipefail
+  grep -q ' g_pls_stamp_salt$' <<<"$syms"
   rec=$(( 16#$(echo "$syms" | awk '$3=="g_pls_fuse"{print $1}') - 0x08000000 ))
   rend=$(( 16#$(echo "$syms" | awk '$3=="__rom_end__"{print $1}') - 0x08000000 ))
   fsz=$(wc -c < "$2" | tr -d ' ')
