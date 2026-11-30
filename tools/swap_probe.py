@@ -30,7 +30,7 @@ import pls_trade_chain as chain  # noqa: E402
 
 # Menu > Trade > Emerald > FireRed > S2 > add pair > L,L,L = box 5 (30 icons) in the S3 picker.
 STEPS = ("w240,@menu,DOWN,A,w120,DOWN,A,w30,DOWN,A,w30,START,w30,A,w120,"
-         "L,w20,L,w20,L,w30")
+         "L,w60,L,w60,L,w90")  # pls-509: each box load now also fetches the hovered portrait (~15 frames)
 VBLANK_MIN = 160
 CANARY_OFF = 30 * 512
 IDLE_TOTAL = 4800
