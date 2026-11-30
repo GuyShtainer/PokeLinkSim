@@ -53,12 +53,14 @@ static int put_file(const char* path, const uint8_t* buf, uint32_t len) {
   return fr == FR_OK && bw == len;
 }
 
-static int mount_fresh(void) {
-  rd_init(65536);                                   /* 32 MiB: FAT16 */
-  MKFS_PARM opt = { FM_FAT | FM_SFD, 2, 1, 0, 0 };
+static int mount_fmt(BYTE fmt) {
+  rd_init(65536);                                   /* 32 MiB: FAT16 (or exFAT) */
+  MKFS_PARM opt = { (BYTE)(fmt | FM_SFD), 2, 1, 0, 0 };
   if (f_mkfs("", &opt, g_mkfs_work, sizeof g_mkfs_work) != FR_OK) return 0;
   return f_mount(&g_fs, "", 1) == FR_OK;
 }
+
+static int mount_fresh(void) { return mount_fmt(FM_FAT); }
 
 static uint32_t crc_of(const char* path, uint32_t* len_out) {
   uint32_t n = 0;
@@ -162,6 +164,47 @@ static void run_same(void) {
     CHECK(crc_of("/saves/X.sav", NULL) == c0x, "same '%s': the file changed", alias[i]);
     CHECK(!exists("/saves/X.sav.bak") && !exists("/saves/X.sav.tmp"), "same '%s': left a .bak/.tmp", alias[i]);
   }
+  /* R4: two different EMPTY files (start cluster 0) and two missing paths are not "the same file". */
+  CHECK(put_file("/saves/E1.sav", g_fix[0], 0) && put_file("/saves/E2.sav", g_fix[0], 0), "same: empty files");
+  {
+    SfStatus st = sf_trade_multi("/saves/E1.sav", l2, "/saves/E2.sav", l2, 2, 0, true, g_work, NULL);
+    CHECK(st != SF_ERR_SAME, "same: two empty files refused as SAME");
+    st = sf_trade("/saves/E1.sav", &l1, "/saves/E2.sav", &l1, 0, true, g_work, NULL);
+    CHECK(st != SF_ERR_SAME, "same single: two empty files refused as SAME");
+    st = sf_trade_multi("/saves/NO1.sav", l2, "/saves/NO2.sav", l2, 2, 0, true, g_work, NULL);
+    CHECK(st != SF_ERR_SAME, "same: two missing paths refused as SAME");
+    st = sf_trade("/saves/NO1.sav", &l1, "/saves/NO2.sav", &l1, 0, true, g_work, NULL);
+    CHECK(st != SF_ERR_SAME, "same single: two missing paths refused as SAME");
+  }
+  f_mount(0, "", 0);
+  rd_free();
+}
+
+/* R1: sf_canon_dir returns the stored spelling for every alias, and refuses non-folders. */
+static void canon_case(const char* in, const char* want, const char* tag) {
+  char out[300];
+  bool ok = sf_canon_dir(in, out, sizeof out);
+  if (want) CHECK(ok && !strcmp(out, want), "canon[%s] '%s' -> '%s' (ok=%d), want '%s'", tag, in, ok ? out : "-", ok, want);
+  else CHECK(!ok, "canon[%s] '%s' accepted as '%s', want refusal", tag, in, out);
+}
+
+static void run_canon(BYTE fmt, const char* tag) {
+  CHECK(mount_fmt(fmt), "canon[%s]: mount", tag);
+  CHECK(f_mkdir("/saves") == FR_OK && f_mkdir("/Pokemon Saves Folder") == FR_OK, "canon[%s]: mkdir", tag);
+  CHECK(f_mkdir("/Pokemon Saves Folder/Sub Dir") == FR_OK, "canon[%s]: mkdir sub", tag);
+  CHECK(put_file("/saves/X.sav", g_fix[0], g_fix_len[0]), "canon[%s]: file", tag);
+  canon_case("/", "/", tag);
+  canon_case("/saves", "/saves", tag);
+  canon_case("/SAVES", "/saves", tag);
+  canon_case("//saves//", "/saves", tag);
+  canon_case("/pokemon saves folder/sub dir", "/Pokemon Saves Folder/Sub Dir", tag);
+  canon_case("/saves/.", NULL, tag);
+  canon_case("/saves.", NULL, tag);
+  canon_case("/saves/../saves", NULL, tag);
+  canon_case("/saves/X.sav", NULL, tag);          /* a file, not a folder */
+  canon_case("/nope", NULL, tag);
+  canon_case("/saves\\x", NULL, tag);
+  if (fmt == FM_FAT) canon_case("/POKEMO~1", "/Pokemon Saves Folder", tag);   /* exFAT has no 8.3 */
   f_mount(0, "", 0);
   rd_free();
 }
@@ -185,6 +228,8 @@ int main(void) {
   run_dup(0);
   run_dup(1);
   run_same();
+  run_canon(FM_FAT, "fat");
+  run_canon(FM_EXFAT, "exfat");
   if (g_fail) { printf("host_sf: %d FAILED\n", g_fail); return 1; }
   printf("host_sf: all passed\n");
   return 0;
