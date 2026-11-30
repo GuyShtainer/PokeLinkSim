@@ -70,6 +70,8 @@ const FtBox ft_box[FT_BOX_N] = {
         "is already in this folder,", "and it is not a fused copy.", "Move or rename it on a PC,",
         "then fuse again." }, 5 },
   [FT_BOX_STOP]    = { "Stop fusing? The unfinished", { "file is deleted." }, 1 },
+  [FT_BOX_NOT_EXACT] = { "Not an exact dump", { "Use an unmodified dump of",
+        "your own cartridge." }, 2 },
 };
 
 const FtBox ft_body[FT_BODY_N] = {
@@ -84,6 +86,7 @@ const char ft_uv_old_gone[]      = "Old file may be gone.";   /* 21: same words 
 const char ft_title_fuse[]       = "Fuse ROM";
 const char ft_pick_title[]       = "Started file";
 const char ft_checking_card[]    = "Checking card...";
+const char ft_checking_game[]    = "Checking game file...";
 const char ft_hint_fuse_l[]      = "A fuse";
 const char ft_hint_back_r[]      = "B back";
 const char ft_hint_delete_l[]    = "A delete";

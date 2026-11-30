@@ -35,7 +35,7 @@ extern const FtRowText ft_row[FT_ROW_N];     /* READY's value is NULL: the Art R
 
 /* ---- info boxes (show_msg_lines: title y 70, lines y 84 + 12 i, n <= 5) ---- */
 typedef enum { FT_BOX_ALREADY, FT_BOX_OMEGA, FT_BOX_CLEAN, FT_BOX_WHICH, FT_BOX_NOT_APP,
-               FT_BOX_RENAME, FT_BOX_CANT, FT_BOX_STOP, FT_BOX_N } FtBoxId;
+               FT_BOX_RENAME, FT_BOX_CANT, FT_BOX_STOP, FT_BOX_NOT_EXACT, FT_BOX_N } FtBoxId;
 typedef struct { const char* title; const char* lines[5]; uint8_t n; } FtBox;
 extern const FtBox ft_box[FT_BOX_N];
 
@@ -47,6 +47,7 @@ extern const FtBox ft_body[FT_BODY_N];
 extern const char ft_title_fuse[];           /* "Fuse ROM" */
 extern const char ft_pick_title[];           /* "Started file": the fuse picker header */
 extern const char ft_checking_card[];        /* "Checking card..." */
+extern const char ft_checking_game[];        /* "Checking game file...": the whole-file CRC pre-pass */
 extern const char ft_hint_fuse_l[], ft_hint_back_r[], ft_hint_delete_l[], ft_hint_stop_l[],
                   ft_hint_goon_r[], ft_hint_stop_r[], ft_hint_exit_l[], ft_hint_info_l[], ft_hint_ok_l[];
 extern const char ft_foot_pick[];            /* "A pick  B up/back" */

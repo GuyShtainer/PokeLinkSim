@@ -64,6 +64,7 @@
 #include "textcut.h"       /* UTF-8 safe head~tail cuts (host-tested) */
 #include "trade_anim.h"     /* S6 crossing */
 #include "app_borrow.h"
+#include "rom_known.h"
 #include "fuse_text.h"
 #include "fuse_core.h"
 #include "fuse_sd.h"
@@ -2680,11 +2681,57 @@ static void art_rom_start_dir(void) {      /* the current ROM's folder, else the
   if (i > 1) { p[i - 1] = 0; if (dir_exists(p)) strcpy(g_cwd, p); }
 }
 
+/* F3c (9b-6): the Art ROM / fuse game must be an exact known dump. One pass over the open ROM file in
+ * 32 KiB chunks into the borrowed g_save (no new EWRAM), CRC32 with fuse_crc32, rom_known_match decides.
+ * Screens are drawn only between chunks (the OS-mode rule); romart_read_raw is the same SD read the art
+ * and the fuse copy loop use. EX_READ = the read failed or no scratch (caller shows its own failure). */
+typedef enum { EX_YES, EX_NO, EX_READ } ExactRes;
+#define EXACT_CHUNK 0x8000u
+static void exact_progress(uint32_t done) {
+  char l[FT_LINE_MAX];
+  ui_clear(); ui_app_bar(ft_title_fuse, NULL);
+  ui_text(6, 18, UI_DIM, ft_checking_game);
+  ft_line_progress(l, done, FUSE_ROM_BYTES);
+  ui_text(6, 30, UI_TEXT, l);
+}
+static ExactRes rom_exact(void) {
+  uint32_t cap = 0, crc = 0;
+  uint8_t* buf = app_borrow_save(&cap);
+  char code[4];
+  uint8_t rev = 0;
+  if (buf == NULL || cap < EXACT_CHUNK) return EX_READ;
+  if (romart_size() != FUSE_ROM_BYTES) return EX_NO;
+  for (uint32_t off = 0; off < FUSE_ROM_BYTES; off += EXACT_CHUNK) {
+    if ((off & 0x7FFFFu) == 0) exact_progress(off);        /* every 512 KiB, between chunks */
+    if (!romart_read_raw(off, buf, EXACT_CHUNK)) return EX_READ;
+    if (off == 0) { memcpy(code, buf + 0xAC, 4); rev = buf[0xBC]; }
+    crc = fuse_crc32(crc, buf, EXACT_CHUNK);
+  }
+  log_line("exact check: %s", rom_known_match(code, rev, crc) ? "known" : "not known");
+  return rom_known_match(code, rev, crc) ? EX_YES : EX_NO;
+}
+static void not_exact_box(void) {
+  const FtBox* b = &ft_box[FT_BOX_NOT_EXACT];
+  show_msg_lines(b->title, b->lines, b->n);
+  ui_hint_bar(NULL, ft_hint_back_r);
+  (void)wait_keys(KEY_B);
+}
+
 static bool art_rom_try(const char* path) {  /* register path; on failure reopen the previous ROM */
   if (romart_open(path)) {
-    config_set_art_rom(path);
-    config_save(CONFIG_PATH);
-    return true;
+    ExactRes ex = rom_exact();
+    if (ex == EX_YES) {
+      config_set_art_rom(path);
+      config_save(CONFIG_PATH);
+      return true;
+    }
+    log_line("art rom not an exact dump: %s", path);
+    if (ex == EX_NO) not_exact_box();
+    else { show_msg("Couldn't read", "that file."); ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B); }
+    char prev[PATH_MAX];
+    if (config_get_art_rom(prev, sizeof(prev))) (void)romart_open(prev);
+    else romart_close();
+    return false;
   }
   log_line("art rom rejected: %s", path);
   show_msg("Not a supported", "Pokemon ROM");
@@ -3134,9 +3181,14 @@ static void fuse_flow(void) {
     if (pr == FP_NOT_ROM) { show_msg("Not a supported", "Pokemon ROM"); ui_hint_bar(NULL, ft_hint_back_r); (void)wait_keys(KEY_B); }
     else if (pr == FP_CLEAN) (void)box_wait(FT_BOX_CLEAN, NULL, false);
     else if (pr == FP_OTHER) { FuseResult r = { FU_PLAN, 0, false, 0, 0, 0 }; fuse_result_screen(b, &r, false); }
-    else if (fuse_confirm(b, &pl, old)) {
-      (void)fuse_run(b, &pl, buf, &s_fuse_res);
-      fuse_result_screen(b, &s_fuse_res, old);
+    else {
+      ExactRes ex = rom_exact();            /* F3c: whole-file CRC32 against the table, before Confirm */
+      if (ex == EX_NO) not_exact_box();
+      else if (ex == EX_READ) { FuseResult r = { FU_PLAN, 0, false, 0, 0, 0 }; fuse_result_screen(b, &r, false); }
+      else if (fuse_confirm(b, &pl, old)) {
+        (void)fuse_run(b, &pl, buf, &s_fuse_res);
+        fuse_result_screen(b, &s_fuse_res, old);
+      }
     }
   }
   if (romart_status() != RA_OK) art_attach();     /* the engine's remount can drop the open Art ROM */

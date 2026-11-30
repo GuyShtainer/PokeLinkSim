@@ -44,8 +44,12 @@ int main(void) {
     check(b->n >= 1 && b->n <= 5, "body lines <= 5");
     for (int k = 0; k < b->n; k++) lim(b->lines[k], FT_BODY_MAX, "body line");
   }
+  /* F3c: the not-exact box text is exactly the 9b-6d wording */
+  check(!strcmp(ft_box[FT_BOX_NOT_EXACT].title, "Not an exact dump") && ft_box[FT_BOX_NOT_EXACT].n == 2 &&
+        !strcmp(ft_box[FT_BOX_NOT_EXACT].lines[0], "Use an unmodified dump of") &&
+        !strcmp(ft_box[FT_BOX_NOT_EXACT].lines[1], "your own cartridge."), "not-exact box text");
   /* fixed strings */
-  const char* fx[] = { ft_title_fuse, ft_checking_card, ft_replaces_1, ft_replaces_2, ft_keep_1, ft_keep_2,
+  const char* fx[] = { ft_title_fuse, ft_checking_card, ft_checking_game, ft_replaces_1, ft_replaces_2, ft_keep_1, ft_keep_2,
     ft_keep_3, ft_delete_old_a, ft_delete_q, ft_makes, ft_rereading, ft_ok_1, ft_ok_2, ft_ok_3, ft_ok_keep,
     ft_ok_cache, ft_stopped, ft_cant_fuse, ft_no_space, ft_frag_1, ft_phase[0], ft_phase[1], ft_phase[2], ft_phase[3] };
   for (unsigned i = 0; i < sizeof fx / sizeof fx[0]; i++) lim(fx[i], FT_BODY_MAX, "fixed line");
