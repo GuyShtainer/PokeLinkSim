@@ -134,7 +134,7 @@ if [ "$STACK" = 1 ]; then
   stack PokeLinkSim-Turbo.elf build_turbo turbo-rebuild
 fi
 step "build_fusesd_host + host_fusesd (fuse_sd engine, FAT32 + exFAT)"
-tmo "$FUSESD_TIMEOUT" sh tools/build_fusesd_host.sh > "$SCR/fs.log"
+tmo "$FUSESD_TIMEOUT" sh tools/build_fusesd_host.sh > "$SCR/fs.log" || { tail -3 "$SCR/fs.log"; grep " FAIL" "$SCR/fs.log" || true; false; }
 tail -2 "$SCR/fs.log"
 FS_N="$(sed -n 's|^CASES \([0-9]*\)/\([0-9]*\)$|\1 \2|p' "$SCR/fs.log")"
 set -- $FS_N

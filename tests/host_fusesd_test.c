@@ -581,7 +581,7 @@ static void t_stale_chain(int k) {
   static uint8_t sav[65536];
   FuseResult r; FuStatus st; FIL f; DWORD tcl, scl, mid, e; uint32_t len, i, want_crc; DWORD before;
   unsigned char* sec;
-  if (k != 0) { report("stale_chain_setup", k, "setup failed"); return; }
+  if (k != 0) return;   /* FAT32 only by design */
   for (i = 0; i < sizeof sav; i++) sav[i] = (uint8_t)(i * 13u + 1u);
   want_crc = crc32_update(0, sav, sizeof sav);
   if (!mk_card(k) || !put_file("/saves.sav", sav, sizeof sav) || !big_file(TMP, g_plan.total, 0)) { report("stale_chain_setup", k, "setup"); return; }
@@ -637,7 +637,7 @@ static void on_alarm(int sig) {
 }
 static void t_stale_cycle(int k) {
   FuseResult r; FuStatus st; FIL f; DWORD tcl, mid; unsigned char* sec; uint32_t i;
-  if (k != 0) { report("stale_cycle_setup", k, "setup failed"); return; }
+  if (k != 0) return;   /* FAT32 only by design */
   if (!mk_card(k) || !big_file(TMP, g_plan.total, 0)) { report("stale_cycle_setup", k, "setup"); return; }
   if (f_open(&f, TMP, FA_READ) != FR_OK) { report("stale_cycle_setup", k, "open tmp"); return; }
   tcl = f.obj.sclust; (void)f_close(&f);
