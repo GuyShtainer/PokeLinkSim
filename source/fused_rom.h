@@ -49,7 +49,12 @@ typedef struct {
 
 _Static_assert(sizeof(PlsFuseRec) == FUSE_REC_SIZE, "locator record must be 24 bytes");
 
-extern const volatile PlsFuseRec g_pls_fuse;
+#ifdef HOST_FUSE_CART
+#define FR_CONST        /* host test only: writable so the test can vary the record */
+#else
+#define FR_CONST const
+#endif
+extern FR_CONST volatile PlsFuseRec g_pls_fuse;
 
 /* Build counter; it holds no data and exists only to move the stamp CRC (make PLS_STAMP_SALT=1). */
 extern const volatile uint32_t g_pls_stamp_salt;

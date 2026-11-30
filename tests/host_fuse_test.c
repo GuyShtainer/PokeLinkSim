@@ -11,9 +11,13 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "fuse_core.h"
+#include "fused_rom.h"   /* compiled with -DHOST_FUSE_CART: writable record, buffer as cart window */
 #include "crc32.h"
 
 static const uint8_t MAGIC[8] = { 'P','L','S','_','F','U','S','E' };
+_Static_assert(FUSE_REC_SIZE == FUSE_REC_BYTES, "the two record-size constants must agree");
+
+const uint8_t* g_host_cart;   /* the cart window fused_rom.c reads (HOST_FUSE_CART) */
 static int g_pass, g_total, g_fail;
 
 static void report(const char* name, const char* why) {
@@ -83,6 +87,7 @@ static void t_limit(void) {
   s = plan_of(a, edge + 1u, 0x1C0, h, FUSE_ROM_BYTES, &fp);
   check("limit_plus1_too_big", s == FC_TOO_BIG, "limit + 1 must be FC_TOO_BIG");
   free(a);
+  check("tail_is_0x2400", FUSE_TAIL == 0x2400u && FUSE_ALIGN == 512u && FUSE_LIMIT == 0x01400000u, "layout constants");
 }
 
 static void t_spans(void) {
@@ -294,6 +299,50 @@ static void t_real_app(const char* path, bool require) {
 }
 
 /* ---- the user's five ROM headers ------------------------------------------- */
+
+/* ---- fused_rom.c: present / read over a stub cart window --------------------- */
+static void set_rec(uint32_t off, uint32_t sz, uint32_t app) {
+  g_pls_fuse.offset = off; g_pls_fuse.size = sz; g_pls_fuse.app_len = app;
+}
+static bool present_with(uint32_t off, uint32_t sz, uint32_t app) { set_rec(off, sz, app); return fused_rom_present(NULL); }
+
+static void t_fused(void) {
+  uint32_t edge = FUSE_LIMIT - FUSE_ROM_BYTES - FUSE_TAIL;       /* the largest legal offset */
+  uint32_t sz = 0xFFFFu;
+  check("fused_unfused_absent", !present_with(0, 0, 0), "zero record must be absent");
+  check("fused_valid_present", present_with(0x8200u, FUSE_ROM_BYTES, 0x8000u), "valid record rejected");
+  set_rec(0x8200u, FUSE_ROM_BYTES, 0x8000u);
+  check("fused_size_out", fused_rom_present(&sz) && sz == FUSE_ROM_BYTES, "size_out not filled");
+  check("fused_app_len_zero", !present_with(0x8200u, FUSE_ROM_BYTES, 0u), "app_len 0 must be absent");
+  check("fused_offset_zero", !present_with(0u, FUSE_ROM_BYTES, 0x8000u), "offset 0 must be absent");
+  check("fused_size_zero", !present_with(0x8200u, 0u, 0x8000u), "size 0 must be absent");
+  check("fused_offset_below_app", !present_with(0x7E00u, FUSE_ROM_BYTES, 0x8000u), "offset < app_len");
+  check("fused_offset_misaligned", !present_with(0x8201u, FUSE_ROM_BYTES, 0x8000u), "misaligned offset");
+  check("fused_size_not_16mib", !present_with(0x8200u, FUSE_ROM_BYTES - 1u, 0x8000u), "size != 16 MiB");
+  check("fused_edge_present", present_with(edge, FUSE_ROM_BYTES, 0x8000u), "largest legal offset rejected");
+  check("fused_edge_plus_align_absent", !present_with(edge + FUSE_ALIGN, FUSE_ROM_BYTES, 0x8000u), "tail would pass the limit");
+  check("fused_offset_huge_absent", !present_with(0xFFFFFE00u, FUSE_ROM_BYTES, 0x8000u), "offset overflow");
+
+  uint32_t off = 0x8200u;
+  uint8_t* win = calloc(1, (size_t)off + FUSE_ROM_BYTES + FUSE_TAIL);
+  if (!win) { perror("calloc"); exit(2); }
+  win[off] = 0xA5; win[off + 1] = 0x5A; win[off + FUSE_ROM_BYTES - 1u] = 0xC3; win[off - 1u] = 0x77;
+  g_host_cart = win;
+  set_rec(off, FUSE_ROM_BYTES, 0x8000u);
+  uint8_t b[4] = { 0x11, 0x11, 0x11, 0x11 };
+  check("fused_read_first", fused_rom_read(NULL, 0, b, 2) && b[0] == 0xA5 && b[1] == 0x5A && b[2] == 0x11, "first bytes wrong");
+  check("fused_read_last", fused_rom_read(NULL, FUSE_ROM_BYTES - 1u, b, 1) && b[0] == 0xC3, "last byte wrong");
+  check("fused_read_zero_len_at_end", fused_rom_read(NULL, FUSE_ROM_BYTES, b, 0), "len 0 at size must succeed");
+  check("fused_read_past_end", !fused_rom_read(NULL, FUSE_ROM_BYTES - 1u, b, 2), "len past the end must fail");
+  check("fused_read_off_past_size", !fused_rom_read(NULL, FUSE_ROM_BYTES + 1u, b, 0), "off > size must fail");
+  check("fused_read_len_huge", !fused_rom_read(NULL, 4u, b, 0xFFFFFFFFu), "huge len must fail");
+  check("fused_read_null_dst", !fused_rom_read(NULL, 0, NULL, 1), "NULL dst must fail");
+  set_rec(0, 0, 0);
+  check("fused_read_unfused", !fused_rom_read(NULL, 0, b, 1), "unfused read must fail");
+  g_host_cart = NULL;
+  free(win);
+}
+
 static int t_roms(const char* dir, bool require) {
   static const char* const names[5] = { "Emerald", "Ruby", "Sapphire", "FireRed", "LeafGreen" };
   int good = 0;
@@ -324,7 +373,7 @@ int main(void) {
   const char* dir = getenv("PLS_ROM_DIR");
   const char* rq = getenv("PLS_FUSE_REQUIRE");
   bool require = rq && rq[0] == '1';
-  t_align(); t_limit(); t_spans(); t_straddle(); t_refusals(); t_idents(); t_scan(); t_crc();
+  t_align(); t_limit(); t_spans(); t_straddle(); t_refusals(); t_idents(); t_scan(); t_crc(); t_fused();
   t_real_app(app, require);
   int n = t_roms(dir, require);
   printf("CASES %d/%d\n", g_pass, g_total);
