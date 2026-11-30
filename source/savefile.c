@@ -740,14 +740,14 @@ SfStatus sf_trade_multi(const char* pathA, const TradeLoc locsA[],
   /* Extract EVERY giveable mon from BOTH saves first (from un-touched inputs):
    * one read + parse per save, then n core reads. */
   TradeGame gA, gB;
-  static uint16_t spA[SF_MAX_TRADE], spB[SF_MAX_TRADE];
-  st = trade_extract_many(pathA, locsA, n, work, coresA, tailsA, &gA, spA);
+  /* aF/bF double as the given-species scratch until the dry run refills them. */
+  st = trade_extract_many(pathA, locsA, n, work, coresA, tailsA, &gA, aF);
   if (st != SF_OK) { log_line("trade multi: extract A failed (%s)", sf_status_str(st)); return st; }
-  st = trade_extract_many(pathB, locsB, n, work, coresB, tailsB, &gB, spB);
+  st = trade_extract_many(pathB, locsB, n, work, coresB, tailsB, &gB, bF);
   if (st != SF_OK) { log_line("trade multi: extract B failed (%s)", sf_status_str(st)); return st; }
   if (out) for (int i = 0; i < n; i++) {
-    out[i].gameA = gA; out[i].givenA = spA[i];
-    out[i].gameB = gB; out[i].givenB = spB[i];
+    out[i].gameA = gA; out[i].givenA = aF[i];
+    out[i].gameB = gB; out[i].givenB = bF[i];
   }
   log_line("=== TRADE MULTI %s <-> %s : %d pairs (%s) ===", pathA, pathB, n, commit ? "commit" : "dry-run");
 
