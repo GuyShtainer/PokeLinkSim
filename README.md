@@ -127,6 +127,7 @@ PokeLinkSim carries **no Pokémon art**. Open Settings -> Art ROM and pick a ret
 `.gba` on the SD card (Emerald, FireRed, LeafGreen, Ruby or Sapphire) and the app reads box
 icons, PC wallpapers (all five games, pinned revisions), the glove cursor (Emerald/FireRed/LeafGreen) from it at runtime.
 Without one you get text chips, a grass backdrop and an arrow. SELECT on the row clears it.
+The tool accepts only unmodified dumps of the supported cartridges, for the Art ROM and for fusing.
 
 ---
 
