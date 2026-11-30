@@ -953,7 +953,7 @@ static void box_pick_modal(int s, const char* owner) {
       rdr_marks = false;
     }
     boxoam_cursor(cur, false);
-    vsync(); sfx_tick();
+    vsync(); boxoam_pose_pump(); sfx_tick();
     if (++tick >= 32) { tick = 0; frame ^= 1; bob ^= 1; boxoam_set_frame(frame); boxoam_set_bob(bob); }
     boxoam_commit();
     u16 mv  = key_repeat(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
@@ -980,12 +980,12 @@ static void box_pick_modal(int s, const char* owner) {
         if (col > 0) cur--;
         else { box = (box + G3_TOTAL_BOXES - 1) % G3_TOTAL_BOXES; g_curbox[s] = box;
                read_box_into(g_save, g_mslot[s], box); boxoam_load_box(g_boxmons); cur = row * 6 + 5;
-               frame = 0; tick = 0; rdr_chrome = rdr_marks = true; }   /* load_box reset s_frame=0; re-sync the bob phase */
+               tick = 0; rdr_chrome = rdr_marks = true; }   /* re-sync the bob phase; the pose beat keeps its cadence */
       } else if (mv & KEY_RIGHT) {
         if (col < 5) cur++;
         else { box = (box + 1) % G3_TOTAL_BOXES; g_curbox[s] = box;
                read_box_into(g_save, g_mslot[s], box); boxoam_load_box(g_boxmons); cur = row * 6;
-               frame = 0; tick = 0; rdr_chrome = rdr_marks = true; }
+               tick = 0; rdr_chrome = rdr_marks = true; }
       } else if (mv & KEY_UP)   { cur = (row > 0) ? cur - 6 : cur + 24; }
       else if (mv & KEY_DOWN)   { cur = (row < 4) ? cur + 6 : cur - 24; }
       rdr_panel = true;
@@ -1759,7 +1759,7 @@ typedef struct {
   TradeLoc last[2];
   bool     have_last[2];
 } TfCtx;
-static TfCtx     EWRAM_BSS g_tf;
+static TfCtx     g_tf;               /* IWRAM .bss: the EWRAM budget is tighter than the IWRAM gap (L5b review M2) */
 static TradeList EWRAM_BSS g_tlist;
 
 /* Make side `side`'s save the one resident in g_save/g_sb1 (a 128 KB read only when another file
@@ -2029,7 +2029,7 @@ static bool trade_pick_one(int side, const TradeLoc* edit_loc, TradeLoc* out_loc
   tp_render(&c, TP_D_GRID);
   while (!done) {
     boxoam_commit();
-    vsync(); sfx_tick();
+    vsync(); boxoam_pose_pump(); sfx_tick();
     if (++tick >= 32) { tick = 0; frame ^= 1; bob ^= 1; boxoam_set_frame(frame); boxoam_set_bob(bob); }
     u16 mv  = key_repeat(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
     u16 hit = key_hit(KEY_A | KEY_B | KEY_SELECT | KEY_START | KEY_L | KEY_R);
@@ -2037,7 +2037,7 @@ static bool trade_pick_one(int side, const TradeLoc* edit_loc, TradeLoc* out_loc
     TpAct act;
     uint16_t dirty = tpick_key(&c.st, hit, mv, &act);
     dirty |= tp_dispatch(&c, act, &done);
-    if (dirty) { tp_render(&c, dirty); if (act == TA_LOAD_BOX) { frame = 0; tick = 0; } }
+    if (dirty) { tp_render(&c, dirty); if (act == TA_LOAD_BOX) { tick = 0; } }
   }
   boxoam_exit();
   if (done != 1 || c.st.n != 1) return false;

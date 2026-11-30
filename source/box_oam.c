@@ -13,13 +13,17 @@
  * No art is compiled in. The 32x32 icons (frame 0 of the ROM's 2-frame icon, palette banks
  * 0..2) and the glove come out of the user's registered ROM (rom_art.c); without one every
  * icon cell is empty (boxview draws name chips) and the cursor is the original arrow below
- * (ported from PokeDNA), so navigation still reads. The 2-frame pose swap is gone: one frame
- * per icon means no re-reads while the box idles; only the 1-px bob stays.
+ * (ported from PokeDNA), so navigation still reads. With a ROM the 2-frame icon pose swap runs
+ * again: the other frame of every icon sits in a cache borrowed from the browser listing
+ * (app_borrow.h) and boxoam_set_frame exchanges VRAM with it by CPU copy (never DMA); without a
+ * cache the 1-px bob stays. The artless pointer hops between two poses either way.
  */
 #include <tonc.h>
 #include <assert.h>
 #include "box_oam.h"
 #include "rom_art.h"
+#include "app_borrow.h"      /* the pose cache borrowed from the browser listing */
+#include "log.h"
 #include "rom_mon.h"          /* ROM_MON_OFF_NONE */
 #include "ui.h"               /* UI_OK */
 #include "ui_font.h"          /* the 5x7 digit bits for the pick badge */
@@ -70,14 +74,25 @@ static uint8_t  s_bstate[30];           /* 0 own, 1 party icon borrowed, 2 borro
 static uint8_t  s_bbank[30];            /* palette bank of a borrowed party icon  */
 static int8_t   s_strip_reuse[5];       /* grid slot lent to party tile row r (-1 none) */
 static int8_t   s_strip_extra = -1;     /* grid slot lent to the offset tile      */
+static uint8_t* s_cache;                /* APP_BOX_SWAP_BYTES borrowed from g_entries (slot s at s*512), or NULL */
+static uint8_t  s_cache_ok[30];         /* slot's other icon pose is in the cache (a pose-capable slot) */
+static uint8_t  s_pend;                 /* odd slots still owe the current pose (boxoam_pose_pump)  */
+static uint8_t  s_frame_shown[30];      /* which pose the slot's VRAM tiles hold (0/1)  */
+static uint8_t  s_pose;                 /* the pose the whole grid is on (set by boxoam_set_frame) */
+static int      s_hand_bob;             /* glove nudge 0/1 px up (applied in boxoam_cursor_xy) */
+static int      s_tip_x, s_tip_y;       /* last cursor tip, to re-place the glove on a pose change */
+static bool     s_tip_on;
+static bool     s_cache_logged;         /* the canary-failure line is logged once per enter */
 
 static inline OBJ_ATTR* oe(int i) { return &s_shadow[i]; }
 static void hide(int i) { obj_hide(oe(i)); }
 
-/* DMA `bytes` from src into OBJ tile id `tid` (charblock-4-relative). */
+/* Copy `bytes` from src into OBJ tile id `tid` (charblock-4-relative) with 32-bit CPU stores:
+ * NO DMA anywhere in this file (PokeDNA's 2026-08-23 A/B: DMA in the idle path kills an Omega DE). */
 static void upload_tiles(int tid, const void* src, int bytes) {
-  uint16_t* dst = (uint16_t*)((uint8_t*)tile_mem_obj[0] + (uint32_t)tid * 32);
-  dma3_cpy(dst, src, bytes);
+  assert((bytes & 3) == 0 && (((uintptr_t)src) & 3u) == 0);
+  uint32_t* dst = (uint32_t*)((uint8_t*)tile_mem_obj[0] + (uint32_t)tid * 32);
+  memcpy32(dst, src, (uint32_t)bytes / 4u);
 }
 
 static void strip_reset(void) {
@@ -88,21 +103,47 @@ static void strip_reset(void) {
   s_strip_extra = -1;
 }
 
+static void swap_cache_slot(int s);
+
 /* Read icon (species | 0x8000 = egg) and put it in slot s's tile range; the bank comes back
- * in *bank. False = no icon for it (unreadable, or no ROM). */
-static bool put_icon(int s, uint16_t sp_egg, int* bank) {
+ * in *bank. False = no icon for it (unreadable, or no ROM). With `pose` and a cache, ONE read fetches
+ * both frames: frame 0 to VRAM, frame 1 into the slot's cache cell, and the slot joins the current pose. */
+static bool put_icon(int s, uint16_t sp_egg, int* bank, bool pose) {
   assert(s >= 0 && s < 30);
   assert(bank != 0);
-  if (!romart_icon_frame((uint16_t)(sp_egg & 0x7FFFu), (sp_egg & 0x8000u) != 0, bank)) return false;
+  s_cache_ok[s] = 0; s_frame_shown[s] = 0;
+  uint16_t sp = (uint16_t)(sp_egg & 0x7FFFu);
+  bool egg = (sp_egg & 0x8000u) != 0;
+  if (pose && s_cache && romart_icon_frames(sp, egg, bank)) {
+    upload_tiles(TID_ICON0 + s * ICON_TILES, romart_stage(), ICON_BYTES);
+    memcpy32(s_cache + s * ICON_BYTES, romart_stage1(), ICON_BYTES / 4);
+    s_cache_ok[s] = 1;
+    if (s_pose) { swap_cache_slot(s); s_frame_shown[s] = 1; }   /* a mid-tick (re)load joins the pose on screen */
+    return true;
+  }
+  if (!romart_icon_frame(sp, egg, bank)) return false;
   upload_tiles(TID_ICON0 + s * ICON_TILES, romart_stage(), ICON_BYTES);
   return true;
+}
+
+/* Exchange slot s's VRAM tiles with its cache cell (CPU copies through romart's stage buffer, NOT DMA:
+ * no SD read is in flight during the idle tick). */
+static void swap_cache_slot(int s) {
+  assert(s >= 0 && s < 30);
+  assert(s_cache != 0 && s_cache_ok[s]);
+  uint32_t* vram = (uint32_t*)((uint8_t*)tile_mem_obj[0] + (uint32_t)(TID_ICON0 + s * ICON_TILES) * 32u);
+  uint32_t* cell = (uint32_t*)(s_cache + s * ICON_BYTES);
+  uint32_t* tmp  = (uint32_t*)romart_stage();
+  memcpy32(tmp, vram, ICON_BYTES / 4);
+  memcpy32(vram, cell, ICON_BYTES / 4);
+  memcpy32(cell, tmp, ICON_BYTES / 4);
 }
 
 /* Upload grid slot s's OWN mon icon again (after a party panel lent the tiles out). */
 static void upload_slot(int s) {
   assert(s >= 0 && s < 30);
   int bank;
-  if (put_icon(s, s_species[s], &bank)) s_iconbank[s] = (uint8_t)bank;
+  if (put_icon(s, s_species[s], &bank, true)) s_iconbank[s] = (uint8_t)bank;
   else s_occupied[s] = 0;                           /* the re-read failed: the cell shows its chip */
 }
 
@@ -114,7 +155,7 @@ const uint16_t arrow_cursor_pal[16] = {
   0x7FFF,          /* 1: white fill      */
   0x0842,          /* 2: near-black line */
 };
-const uint8_t arrow_cursor_tiles[HAND_OAM_TILES * HAND_OAM_TILE_BYTES] = {
+const uint8_t arrow_cursor_tiles[HAND_OAM_TILES * HAND_OAM_TILE_BYTES] __attribute__((aligned(4))) = {
   0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
   0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
   0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
@@ -149,19 +190,61 @@ const uint8_t arrow_cursor_tiles[HAND_OAM_TILES * HAND_OAM_TILE_BYTES] = {
   0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
 };
 
+const uint8_t hand_oam_bounce_tiles[HAND_OAM_TILES * HAND_OAM_TILE_BYTES] __attribute__((aligned(4))) = {
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x02,0x00,0x00,0x00,0x22,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x12,0x02,0x00,0x00,0x12,0x21,0x00,0x00,0x12,0x11,0x02,0x00,0x12,0x11,0x21,0x00,
+  0x12,0x11,0x11,0x02,0x12,0x11,0x11,0x21,0x12,0x11,0x11,0x11,0x12,0x11,0x11,0x11,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x02,0x00,0x00,0x00,0x21,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x12,0x11,0x11,0x22,0x12,0x21,0x11,0x02,0x12,0x02,0x12,0x21,0x22,0x00,0x12,0x21,
+  0x02,0x00,0x20,0x11,0x00,0x00,0x20,0x11,0x00,0x00,0x00,0x22,0x00,0x00,0x00,0x00,
+  0x22,0x02,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x02,0x00,0x00,0x00,0x02,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+};
+
 void boxoam_enter(void) {
   oam_init(s_shadow, 128);                          /* clears shadow to hidden      */
   for (int i = 0; i < 30; i++) { s_occupied[i] = 0; s_iconbank[i] = 0; }
   s_bob = 0;
+  s_pose = 0; s_pend = 0; s_hand_bob = 0; s_tip_on = false; s_cache_logged = false;
+  for (int i = 0; i < 30; i++) { s_cache_ok[i] = 0; s_frame_shown[i] = 0; }
+  s_cache = 0;
 
   /* the ROM's three icon palettes -> OBJ banks 0..2 (zero when no ROM) */
   {
     const uint16_t* ip = romart_icon_pals();
     bool have = (romart_status() == RA_OK);
     for (int i = 0; i < PB_ICON_BANKS * 16; i++) pal_obj_mem[i] = have ? ip[i] : 0;
+    if (have) {                                     /* the pose cache: the browser listing's unused tail */
+      s_cache = app_entries_tail(APP_BOX_SWAP_BYTES);
+      if (!s_cache) log_line("box_oam: pose swap off (listing too long or no borrow)");
+    }
   }
   /* cursor: the ROM's glove (bank 13, tiles id 992) when its revision is pinned, else the
-   * original arrow. The glove frame is read into romart's stage buffer, then DMA'd. */
+   * original arrow. The glove frame is read into romart's stage buffer, then copied. */
   {
     uint16_t hp_rom[16];
     s_hand_art = romart_hand(romart_stage(), hp_rom);
@@ -175,7 +258,7 @@ void boxoam_enter(void) {
   /* "picked" mark: a procedural 8x8 filled square (no art) -> id 1008, bank 15.
    * index 1 = bright green fill, index 2 = dark outline. */
   {
-    uint8_t mtile[32];
+    uint8_t mtile[32] __attribute__((aligned(4)));
     for (int by = 0; by < 8; by++)
       for (int bx = 0; bx < 8; bx += 2) {
         uint8_t lo = (bx == 0 || by == 0 || by == 7) ? 2 : 1;
@@ -199,6 +282,11 @@ void boxoam_enter(void) {
 
 void boxoam_exit(void) {
   REG_DISPCNT &= ~DCNT_OBJ;                          /* OBJ off for every other screen */
+  if (s_cache && app_entries_canary_ok())            /* frame 0 back in every slot that shows frame 1 */
+    for (int s = 0; s < 30; s++)
+      if (s_cache_ok[s] && s_frame_shown[s]) { swap_cache_slot(s); s_frame_shown[s] = 0; }
+  s_cache = 0;
+  for (int s = 0; s < 30; s++) s_cache_ok[s] = 0;
   REG_BLDCNT = 0;
   REG_BG2CNT &= ~3;                                  /* restore BG2 priority 0       */
   oam_init(s_shadow, 128);
@@ -208,12 +296,15 @@ void boxoam_exit(void) {
 void boxoam_suspend(void) { REG_DISPCNT &= ~DCNT_OBJ; }
 void boxoam_resume(void)  { REG_DISPCNT |= DCNT_OBJ | DCNT_OBJ_1D; }
 
+/* A slot whose other pose is cached swaps pose instead of bobbing. */
+static inline bool pose_capable(int s) { return s_cache != 0 && s_cache_ok[s] != 0; }
+
 /* (re)place grid slot s's icon sprite at its cell (incl. the current bob offset). */
 static void place_grid_slot(int s) {
   assert(s >= 0 && s < 30);
   assert(s_bob == 0 || s_bob == 1);
   int x = GRID_X + (s % COLS) * CELL_W;
-  int y = GRID_Y + (s / COLS) * CELL_H + s_bob;
+  int y = GRID_Y + (s / COLS) * CELL_H + (pose_capable(s) ? 0 : s_bob);
   obj_set_attr(oe(OE_ICON0 + s),
                ATTR0_SQUARE | ATTR0_4BPP | (y & ATTR0_Y_MASK),
                ATTR1_SIZE_32 | (x & ATTR1_X_MASK),
@@ -236,7 +327,7 @@ void boxoam_load_box(const PkMon box[30]) {
   strip_reset();                                     /* a flip starts from an uncovered grid */
   uint32_t key[30]; uint8_t ord[30]; int n = 0;
   for (int s = 0; s < 30; s++) {
-    s_occupied[s] = 0;
+    s_occupied[s] = 0; s_cache_ok[s] = 0; s_frame_shown[s] = 0;
     hide(OE_ICON0 + s);
     uint32_t k = cell_offset(&box[s]);
     if (k == ROM_MON_OFF_NONE) continue;
@@ -247,21 +338,77 @@ void boxoam_load_box(const PkMon box[30]) {
   for (int i = 0; i < n; i++) {
     int s = ord[i], bank;
     uint16_t sp = (uint16_t)(box[s].species | ((box[s].isEgg || box[s].isBadEgg) ? 0x8000u : 0u));
-    if (!put_icon(s, sp, &bank)) continue;           /* a failed read: the cell shows its chip */
+    if (!put_icon(s, sp, &bank, true)) continue;           /* a failed read: the cell shows its chip */
     s_occupied[s] = 1; s_iconbank[s] = (uint8_t)bank; s_species[s] = sp;
     place_grid_slot(s);
   }
 }
 
-/* Kept for the callers' idle loop: the ROM icon has one frame here, so there is no pose swap
- * (and so no re-read); only boxoam_set_bob moves the icons. */
-void boxoam_set_frame(int frame) { (void)frame; }
+/* The idle tick, called right after vsync(): the hand pose, then every pose-capable (cached,
+ * uncovered) slot to pose f in one pass. True = the view is pose-capable, so the caller's bob
+ * (boxoam_set_bob) only moves the slots that are not. */
+/* Probe (build with EXTRA_DEFS=-DPLS_SWAP_PROBE, never shipped): REG_VCOUNT at every return of set_frame and
+ * pump. 2026-11-30 on card-rom, Emerald boxes holding 30 icons: returns all in 161..214 (vblank is 160..227). */
+#ifdef PLS_SWAP_PROBE
+volatile uint8_t pls_probe_vc[256]; volatile uint32_t pls_probe_n;
+static void probe_mark(void) {
+  if (pls_probe_n < sizeof pls_probe_vc) pls_probe_vc[pls_probe_n++] = (uint8_t)REG_VCOUNT;   /* never shipped; 160..227 fit a byte */
+}
+#endif
+bool boxoam_set_frame(int f) {
+  f &= 1;
+  s_pose = (uint8_t)f;
+  if (s_hand_art) {                                   /* the glove hops 1 px */
+    s_hand_bob = f;
+    if (s_tip_on) boxoam_cursor_xy(s_tip_x, s_tip_y);
+  } else {
+    upload_tiles(TID_HAND, f ? hand_oam_bounce_tiles : arrow_cursor_tiles, HAND_OAM_TILES * HAND_OAM_TILE_BYTES);
+  }
+  if (!s_cache) return false;
+  if (!app_entries_canary_ok()) {
+    if (!s_cache_logged) { s_cache_logged = true; log_line("box_oam: pose cache canary/scan check failed; pose swap off"); }
+    s_cache = 0;
+    for (int s = 0; s < 30; s++) s_cache_ok[s] = 0;
+    return false;
+  }
+  bool cap = false, pend = false;
+  for (int s = 0; s < 30; s++) {
+    if (!s_cache_ok[s] || s_covered[s]) continue;
+    cap = true;
+    if (s_frame_shown[s] == f) continue;
+    if ((s & 1) == 0) { swap_cache_slot(s); s_frame_shown[s] = (uint8_t)f; }   /* even: now */
+    else pend = true;                                                           /* odd: next vblank's pump */
+  }
+  if (pend) s_pend = 1;
+#ifdef PLS_SWAP_PROBE
+  probe_mark();
+#endif
+  return cap;
+}
+
+/* The deferred half of a pose swap: the odd slots boxoam_set_frame left for the next vblank (15 slots
+ * now, 15 next tick, so each return still lands inside vblank). Call it right after vsync() and BEFORE
+ * that tick's boxoam_set_frame, so the half it drains was queued by the previous tick. A no-op when
+ * nothing is queued, so a caller may run it every tick. It swaps toward the CURRENT pose (s_pose), so a
+ * set_frame that ran twice before the pump cannot leave a slot on a stale pose. */
+void boxoam_pose_pump(void) {
+  if (!s_pend) return;
+  s_pend = 0;
+  if (!s_cache || !app_entries_canary_ok()) return;      /* set_frame's own check turns the swap off */
+  for (int s = 1; s < 30; s += 2) {
+    if (!s_cache_ok[s] || s_covered[s] || s_frame_shown[s] == s_pose) continue;
+    swap_cache_slot(s); s_frame_shown[s] = s_pose;
+  }
+#ifdef PLS_SWAP_PROBE
+  probe_mark();
+#endif
+}
 
 void boxoam_set_bob(int dy) {
   if (dy == s_bob) return;
   s_bob = dy;
   for (int s = 0; s < 30; s++) {
-    if (!s_occupied[s] || s_covered[s]) continue;
+    if (!s_occupied[s] || s_covered[s] || pose_capable(s)) continue;
     int y = GRID_Y + (s / COLS) * CELL_H + s_bob;
     obj_set_pos(oe(OE_ICON0 + s), GRID_X + (s % COLS) * CELL_W, y);
   }
@@ -284,7 +431,8 @@ static void grid_tip(int cur, int* tx, int* ty) {
 void boxoam_cursor_xy(int tip_x, int tip_y) {
   assert(tip_x > -64 && tip_x < 304);                /* a sane on-screen tip, sprite-wrap safe */
   assert(tip_y > -64 && tip_y < 224);
-  int hx = tip_x - tip_dx(), hy = tip_y - tip_dy();
+  s_tip_x = tip_x; s_tip_y = tip_y; s_tip_on = true;
+  int hx = tip_x - tip_dx(), hy = tip_y - tip_dy() - s_hand_bob;
   obj_set_attr(oe(OE_HAND),
                ATTR0_SQUARE | ATTR0_4BPP | (hy & ATTR0_Y_MASK),
                ATTR1_SIZE_32 | (hx & ATTR1_X_MASK),
@@ -293,6 +441,7 @@ void boxoam_cursor_xy(int tip_x, int tip_y) {
 
 void boxoam_cursor_hide(void) {
   assert(OE_HAND < OE_COUNT);
+  s_tip_on = false;
   hide(OE_HAND);
 }
 
@@ -395,7 +544,7 @@ void boxoam_strip_open(int x0, int x1) {
   for (int s = 0; s < 30; s++) {
     int cx0 = GRID_X + (s % COLS) * CELL_W, cx1 = cx0 + CELL_W;
     if (cx1 <= x0 || cx0 >= x1) continue;
-    s_covered[s] = 1;
+    s_covered[s] = 1; s_cache_ok[s] = 0; s_frame_shown[s] = 0;   /* strip_close re-reads both poses */
     hide(OE_ICON0 + s);
     int row = s / COLS;
     if (s_strip_reuse[row] < 0) s_strip_reuse[row] = (int8_t)s;
@@ -412,7 +561,7 @@ static void strip_put(int s, const PkMon* p) {
   if (!p || !p->species) return;
   int bank;
   uint16_t sp = (uint16_t)(p->species | ((p->isEgg || p->isBadEgg) ? 0x8000u : 0u));
-  if (!put_icon(s, sp, &bank)) return;
+  if (!put_icon(s, sp, &bank, false)) return;
   s_bbank[s] = (uint8_t)bank;
   s_bstate[s] = 1;
 }
