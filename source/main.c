@@ -980,12 +980,12 @@ static void box_pick_modal(int s, const char* owner) {
         if (col > 0) cur--;
         else { box = (box + G3_TOTAL_BOXES - 1) % G3_TOTAL_BOXES; g_curbox[s] = box;
                read_box_into(g_save, g_mslot[s], box); boxoam_load_box(g_boxmons); cur = row * 6 + 5;
-               frame = 0; tick = 0; rdr_chrome = rdr_marks = true; }   /* load_box reset s_frame=0; re-sync the bob phase */
+               tick = 0; rdr_chrome = rdr_marks = true; }   /* re-sync the bob phase; the pose beat keeps its cadence */
       } else if (mv & KEY_RIGHT) {
         if (col < 5) cur++;
         else { box = (box + 1) % G3_TOTAL_BOXES; g_curbox[s] = box;
                read_box_into(g_save, g_mslot[s], box); boxoam_load_box(g_boxmons); cur = row * 6;
-               frame = 0; tick = 0; rdr_chrome = rdr_marks = true; }
+               tick = 0; rdr_chrome = rdr_marks = true; }
       } else if (mv & KEY_UP)   { cur = (row > 0) ? cur - 6 : cur + 24; }
       else if (mv & KEY_DOWN)   { cur = (row < 4) ? cur + 6 : cur - 24; }
       rdr_panel = true;
@@ -2037,7 +2037,7 @@ static bool trade_pick_one(int side, const TradeLoc* edit_loc, TradeLoc* out_loc
     TpAct act;
     uint16_t dirty = tpick_key(&c.st, hit, mv, &act);
     dirty |= tp_dispatch(&c, act, &done);
-    if (dirty) { tp_render(&c, dirty); if (act == TA_LOAD_BOX) { frame = 0; tick = 0; } }
+    if (dirty) { tp_render(&c, dirty); if (act == TA_LOAD_BOX) { tick = 0; } }
   }
   boxoam_exit();
   if (done != 1 || c.st.n != 1) return false;

@@ -348,7 +348,7 @@ void boxoam_load_box(const PkMon box[30]) {
  * uncovered) slot to pose f in one pass. True = the view is pose-capable, so the caller's bob
  * (boxoam_set_bob) only moves the slots that are not. */
 /* Probe (build with EXTRA_DEFS=-DPLS_SWAP_PROBE, never shipped): REG_VCOUNT at every return of set_frame and
- * pump. 2026-11-30 on card-rom, Emerald box of 30: 256 returns all in 162..200 (vblank is 160..227). */
+ * pump. 2026-11-30 on card-rom, Emerald boxes holding 30 icons: returns all in 161..214 (vblank is 160..227). */
 #ifdef PLS_SWAP_PROBE
 volatile uint8_t pls_probe_vc[256]; volatile uint32_t pls_probe_n;
 static void probe_mark(void) {
