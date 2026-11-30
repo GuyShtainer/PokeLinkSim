@@ -15,7 +15,7 @@ sed 's/^#define FF_USE_MKFS[[:space:]].*/#define FF_USE_MKFS 1/' "$ROOT/lib/fatf
 grep -q '^#define FF_USE_MKFS 1' "$OUT/fatfs/ffconf.h" || { echo "FF_USE_MKFS override failed" >&2; exit 1; }
 cd "$ROOT"
 # R1: the host test proves sf_canon_dir; this proves main.c still restores the folder through it.
-grep -q 'sf_canon_dir(last_dir' source/main.c || { echo "main.c no longer restores last_dir via sf_canon_dir" >&2; exit 1; }
+grep -Eq '^[[:space:]]*if \(sf_canon_dir\(last_dir, g_cwd, sizeof g_cwd\)\)' source/main.c || { echo "main.c no longer restores last_dir via sf_canon_dir" >&2; exit 1; }
 cc -std=gnu11 -Wall -Wextra -Werror -O1 -DTP_HOST -Dsiprintf=sprintf -Dsniprintf=snprintf -Dvsniprintf=vsnprintf \
   -I tests/hostfat -I "$OUT/fatfs" -I source -I tools \
   tests/host_sf_test.c tests/host_log_stub.c source/savefile.c source/gen3_save.c source/gen3_mon.c \

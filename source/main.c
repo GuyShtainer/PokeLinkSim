@@ -59,6 +59,7 @@
 #include "box_party.h"   /* PC party panel */
 #include "pls_summary.h"  /* PokeDNA-look 8-card stats view (view-only) */
 #include "tlist_core.h"   /* tl_game_label */
+#include "textcut.h"       /* UTF-8 safe head~tail cuts (host-tested) */
 #include "app_borrow.h"
 
 /* All app files live in one folder (created at startup) so the SD root stays tidy.
@@ -1469,29 +1470,15 @@ static u16 s1_border(const S1State* st, int sd) {
  * only there, so cutting the tail made two picks look identical. */
 static void ptext_fit_mid(int x, int y, int w, u16 ink, const char* s) {
   char b[BR_NAME + 3];
-  int n = (int)strlen(s), keep = n < 10 ? n : 10;
+  int n = (int)strlen(s);
   assert(s && w > 0);
   if (ui_ptext_w(s) <= w || n >= BR_NAME) { ui_ptext_fit(x, y, w, ink, s); return; }
-  int t = n - keep;                              /* tail start: never inside a UTF-8 sequence */
-  while (t < n && ((unsigned char)s[t] & 0xC0) == 0x80) t++;
-  for (int h = t; h >= 0; h--) {                 /* bounded by n */
-    if (h > 0 && h < n && ((unsigned char)s[h] & 0xC0) == 0x80) continue;   /* head cut on a lead byte */
-    memcpy(b, s, (size_t)h); b[h] = '~'; strcpy(b + h + 1, s + t);
-    if (ui_ptext_w(b) <= w) { ui_ptext(x, y, ink, b); return; }
-  }
-  ui_ptext_fit(x, y, w, ink, s + t);
+  if (tc_mid_fit(b, s, n < 10 ? n : 10, w, ui_ptext_w)) { ui_ptext(x, y, ink, b); return; }
+  ui_ptext_fit(x, y, w, ink, s + tc_tail_start(s, n < 10 ? n : 10));
 }
 
 /* Monospace twin for the list: `cols` columns, the last 6 kept ("Pokemon ~ 1.sav"). */
-static void trunc_mid(char* out, const char* in, int cols) {
-  int n = (int)strlen(in), tail = 6;
-  assert(out && cols > tail + 1);
-  if (n <= cols) { strcpy(out, in); return; }
-  int h = cols - tail - 1, t = n - tail;
-  while (h > 0 && ((unsigned char)in[h] & 0xC0) == 0x80) h--;     /* cut points on lead bytes */
-  while (t < n && ((unsigned char)in[t] & 0xC0) == 0x80) t++;
-  memcpy(out, in, (size_t)h); out[h] = '~'; strcpy(out + h + 1, in + t);
-}
+static void trunc_mid(char* out, const char* in, int cols) { tc_mid_cols(out, in, cols); }
 
 /* One game box (side = 0 at LP_X, 1 at RP_X). e == NULL: the empty slot. */
 static void render_trade_panel(int px, int py, const BrEntry* e, const char* label, u16 border) {

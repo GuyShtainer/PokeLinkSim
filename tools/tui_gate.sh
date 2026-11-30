@@ -78,6 +78,7 @@ host host "" $GEN $S/record_mix.c $S/team_prefs.c
 host host_tpick "" $S/tpick_core.c $GEN $S/record_mix.c
 host host_tlist "" $S/tlist_core.c $GEN
 host host_tanim "" $S/trade_anim.c
+host host_cut "-Wall -Wextra" $S/textcut.c
 host host_romart "" $S/rom_map.c $S/rom_lz77.c $S/rom_mon.c $S/rom_wallpaper.c $S/rom_hand.c
 host host_romsprite "" $S/rom_sprite.c $S/rom_lz77.c $S/rom_map.c $S/rom_mon.c
 host host_artbuf "-Wall" $S/artbuf.c
@@ -131,6 +132,13 @@ if grep -q '^static bool tf_ensure_side(' source/main.c; then
   want="backup_rolling browse_scan_kind ensure_loaded load_path setup_save tf_ensure_side "
   echo "load_path callers: $got"
   [ "$got" = "$want" ] || { echo "unexpected load_path caller set (want: $want)"; false; }
+  # L5b review M3: the awk above attributes a call to the last one-line function header, so a call
+  # inside a multi-line-signature function slips by; the raw counts below cannot be sidestepped.
+  # 6 = the definition + 5 callers at 8ce5dee; 4 = the declaration + clears in load_path, trade_core_call, run_trade_flow.
+  n_lp="$(grep -c 'load_path(' source/main.c)"
+  [ "$n_lp" -eq 6 ] || { echo "load_path( count is $n_lp, expected 6 (re-derive after a reviewed lane)"; false; }
+  n_gl="$(grep -c 'g_loaded_side = -1;' source/main.c)"
+  [ "$n_gl" -eq 4 ] || { echo "'g_loaded_side = -1;' count is $n_gl, expected 4"; false; }
 else echo "skip: tf_ensure_side not in main.c yet"; fi
 
 # 7. cards + the baseline chain
