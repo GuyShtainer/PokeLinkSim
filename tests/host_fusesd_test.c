@@ -1,0 +1,701 @@
+/* Host test for source/fuse_sd.c (the on-cart fuse engine) on the real FatFs over the RAM
+ * disk, every case on FAT32 and on exFAT. Built and run by tools/build_fusesd_host.sh.
+ * Output: one "CASE <name>_<fs> PASS|FAIL: <why>" line per case, then "CASES p/t".
+ * Exit 1 on any FAIL.
+ *
+ * Nothing ROM-derived lives here: the 16 MiB "ROM" is generated at run time (a xorshift
+ * stream behind a retail-shaped 0xC0 header), as is the 233,000 B stamped "app".
+ * Env: FUSE_SCRATCH (a dir; unused by the cases that stay in memory, kept for the gate). */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+
+#include "ff.h"
+#include "crc32.h"
+#include "ramdisk.h"
+#include "fuse_core.h"
+#include "fuse_sd.h"
+
+#define APP_LEN   233000u
+#define REC_OFF   0x1C0u
+#define SECTORS   131072u            /* 64 MiB */
+#define APP_DIR   "/pokelinksim"
+#define TMP       APP_DIR "/fuse.tmp"
+#define OUT       APP_DIR "/PokeLinkSim.gba"
+#define APP_PATH  "/gba/PokeLinkSim-artless.gba"
+#define PAT       "/PATCH/PokeLinkSim.pat"
+
+static const uint8_t MAGIC[8] = { 'P','L','S','_','F','U','S','E' };
+static const char* KN[2] = { "fat32", "exfat" };
+
+static uint8_t* g_app;
+static uint8_t* g_rom;
+static uint8_t* g_expect;
+static uint8_t* g_got;
+static FusePlan g_plan;
+static uint32_t g_expect_crc, g_app_crc;
+static uint8_t g_scr[FUSE_RUN_SCRATCH + 64] __attribute__((aligned(4)));
+static uint8_t g_loc[FUSE_LOC_SCRATCH + 64] __attribute__((aligned(4)));
+static FATFS g_fs;
+static uint8_t g_work[65536];
+static unsigned g_chg[SECTORS];
+static int g_pass, g_total, g_fail;
+static int g_kind;
+
+static void report(const char* name, int k, const char* why) {
+  g_total++;
+  if (why) { g_fail++; printf("CASE %s_%s FAIL: %s\n", name, KN[k], why); }
+  else     { g_pass++; printf("CASE %s_%s PASS\n", name, KN[k]); }
+}
+static void check(const char* name, bool ok, const char* why) { report(name, g_kind, ok ? NULL : why); }
+
+static void put32(uint8_t* p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
+
+/* ---- synthetic inputs ------------------------------------------------------------------ */
+
+static void mk_hdr(uint8_t h[0xC0], const char* title, const char* code, uint8_t ver, uint8_t fixed) {
+  memset(h, 0, 0xC0);
+  memcpy(h + 0xA0, title, strlen(title) < 12 ? strlen(title) : 12);
+  memcpy(h + 0xAC, code, 4); h[0xB2] = fixed; h[0xBC] = ver;
+}
+
+static void mk_inputs(void) {
+  uint32_t i, x = 0x2545F491u, hits = 0;
+  FuseScan sc; uint8_t hdr[0xC0];
+  g_app = malloc(APP_LEN); g_rom = malloc(FUSE_ROM_BYTES);
+  g_expect = malloc(FUSE_LIMIT); g_got = malloc(FUSE_LIMIT + 1048576u);
+  if (!g_app || !g_rom || !g_expect || !g_got) { perror("malloc"); exit(2); }
+  for (i = 0; i < APP_LEN; i++) g_app[i] = (uint8_t)(i * 7u + (i >> 8));
+  memcpy(g_app + 0xA0, "PokeLinkSim", 12);
+  memcpy(g_app + REC_OFF, MAGIC, 8);
+  for (i = 0; i + 512u <= APP_LEN; i += 512u) memcpy(g_app + i + 0x1F0, "SYNTH-A!", 8);
+  memset(g_app + REC_OFF + 8, 0, 16);
+  g_app_crc = fuse_app_crc(0, 0, g_app, APP_LEN, REC_OFF);
+  put32(g_app + REC_OFF + 16, APP_LEN); put32(g_app + REC_OFF + 20, g_app_crc);
+  for (i = 0; i < FUSE_ROM_BYTES; i += 4u) {
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    put32(g_rom + i, x);
+  }
+  for (i = 0; i + 512u <= FUSE_ROM_BYTES; i += 512u) memcpy(g_rom + i + 0x1F0, "SYNTH-R!", 8);
+  mk_hdr(hdr, "POKEMON EMER", "BPEE", 0, 0x96);
+  memcpy(g_rom, hdr, 0xC0);
+  memset(&sc, 0, sizeof sc);
+  for (i = 0; i < FUSE_ROM_BYTES; i += 32768u) if (fuse_scan(&sc, MAGIC, g_rom + i, 32768u)) hits++;
+  if (hits) { fprintf(stderr, "synthetic ROM holds the magic\n"); exit(2); }
+  {
+    uint32_t crc = fuse_app_crc(0, 0, g_app, APP_LEN, REC_OFF);
+    if (fuse_plan(MAGIC, APP_LEN, REC_OFF, g_app, g_app + REC_OFF, crc, g_rom, FUSE_ROM_BYTES, &g_plan) != FC_OK) {
+      fprintf(stderr, "fuse_plan refused the synthetic inputs\n"); exit(2);
+    }
+  }
+  /* the reference image, built without fuse_span/fuse_patch */
+  {
+    uint32_t rom_off = (APP_LEN + 511u) / 512u * 512u;
+    memset(g_expect, 0xFF, FUSE_LIMIT);
+    memcpy(g_expect, g_app, APP_LEN);
+    put32(g_expect + REC_OFF + 8, rom_off); put32(g_expect + REC_OFF + 12, FUSE_ROM_BYTES);
+    memcpy(g_expect + rom_off, g_rom, FUSE_ROM_BYTES);
+    if (g_plan.rom_off != rom_off || g_plan.total != rom_off + FUSE_ROM_BYTES + FUSE_TAIL) {
+      fprintf(stderr, "plan disagrees with the reference layout\n"); exit(2);
+    }
+    g_expect_crc = crc32_update(0, g_expect, g_plan.total);
+  }
+}
+
+/* ---- the card ---------------------------------------------------------------------------- */
+
+static bool mk_card(int k) {
+  MKFS_PARM opt = { (BYTE)((k == 0 ? FM_FAT32 : FM_EXFAT) | FM_SFD), 2, 0, 0, 0 };
+  g_kind = k;
+  rd_init(SECTORS);
+  if (f_mkfs("", &opt, g_work, sizeof g_work) != FR_OK) return false;
+  if (f_mount(&g_fs, "", 1) != FR_OK) return false;
+  return f_mkdir(APP_DIR) == FR_OK && f_mkdir("/gba") == FR_OK;
+}
+
+static bool remount(void) {
+  rd_cut_sectors = -1; rd_cut_fired = 0; rd_cut_torn = 0; rd_lie_writes = 0; rd_lie_after = -1;
+  rd_fail_at = -1; rd_fail_read_at = -1; rd_fail_reads_after = -1; rd_fail_write_in = 0;
+  return f_mount(&g_fs, "", 1) == FR_OK;
+}
+
+/* review 2 N2: FSInfo / the cached count is blind to a FAT32 leak; recount the FAT. */
+static DWORD free_scan(void) {
+  FATFS* f; DWORD n = 0;
+  if (f_getfree("", &n, &f) != FR_OK) return 0xFFFFFFFFu;
+  f->free_clst = 0xFFFFFFFFu;
+  if (f_getfree("", &n, &f) != FR_OK) return 0xFFFFFFFEu;
+  return n;
+}
+
+static bool exists(const char* p) { FILINFO fi; return f_stat(p, &fi) == FR_OK; }
+
+static bool put_file(const char* path, const uint8_t* buf, uint32_t len) {
+  FIL f; UINT bw = 0;
+  if (f_open(&f, path, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return false;
+  FRESULT fr = len ? f_write(&f, buf, len, &bw) : FR_OK;
+  return f_close(&f) == FR_OK && fr == FR_OK && bw == len;
+}
+
+/* A big file made with f_expand (contiguous, content unspecified), optionally with a header. */
+static bool big_file(const char* path, uint32_t bytes, const uint8_t* hdr) {
+  FIL f; UINT bw = 0; bool ok;
+  if (f_open(&f, path, FA_CREATE_ALWAYS | FA_WRITE | FA_READ) != FR_OK) return false;
+  ok = f_expand(&f, bytes, 1) == FR_OK;
+  if (ok && hdr) ok = f_write(&f, hdr, 0xC0, &bw) == FR_OK && bw == 0xC0;
+  return f_close(&f) == FR_OK && ok;
+}
+
+static bool read_file(const char* path, uint8_t* dst, uint32_t cap, uint32_t* len) {
+  FIL f; uint32_t n = 0; UINT br;
+  if (f_open(&f, path, FA_READ) != FR_OK) return false;
+  while (n < cap) {
+    uint32_t want = cap - n > 65536u ? 65536u : cap - n;
+    if (f_read(&f, dst + n, want, &br) != FR_OK) { f_close(&f); return false; }
+    if (br == 0) break;
+    n += br;
+  }
+  f_close(&f);
+  *len = n;
+  return true;
+}
+
+static bool file_is_image(const char* path) {
+  uint32_t n = 0;
+  return read_file(path, g_got, FUSE_LIMIT + 1024u, &n) && n == g_plan.total && memcmp(g_got, g_expect, n) == 0;
+}
+
+static uint32_t file_crc(const char* path, uint32_t* len) {
+  uint32_t n = 0;
+  if (!read_file(path, g_got, FUSE_LIMIT + 1024u, &n)) { *len = 0; return 0; }
+  *len = n;
+  return crc32_update(0, g_got, n);
+}
+
+/* sectors changed since rd_snapshot() that hold a synthetic app or ROM sector */
+static unsigned data_sectors_changed(void) {
+  unsigned n = rd_changed(g_chg, SECTORS), i, hits = 0;
+  if (n > SECTORS) n = SECTORS;
+  for (i = 0; i < n; i++) {
+    const unsigned char* s = rd_sector(g_chg[i]);
+    if (s && memcmp(s + 0x1F0, "SYNTH-", 6) == 0) hits++;
+  }
+  return hits;
+}
+
+/* ---- the job -------------------------------------------------------------------------------- */
+
+typedef bool (*TickHook)(int ph, uint32_t done, uint32_t total, int n);
+static TickHook g_th;
+static bool (*g_reopen_hook)(void);
+static int g_tn, g_reopen_calls;
+static long g_cut_k;
+
+static bool app_cb(uint32_t off, void* dst, uint32_t len) {
+  if (off > APP_LEN || len > APP_LEN - off) return false;
+  memcpy(dst, g_app + off, len);
+  return true;
+}
+static bool rom_cb(void* ctx, uint32_t off, void* dst, uint32_t len) {
+  (void)ctx;
+  if (off > FUSE_ROM_BYTES || len > FUSE_ROM_BYTES - off) return false;
+  memcpy(dst, g_rom + off, len);
+  return true;
+}
+static bool tick_cb(int ph, uint32_t done, uint32_t total, void* ctx) {
+  int n = g_tn++;
+  (void)ctx;
+  return g_th ? g_th(ph, done, total, n) : true;
+}
+static bool reopen_cb(void* ctx) {
+  (void)ctx;
+  g_reopen_calls++;
+  return g_reopen_hook ? g_reopen_hook() : true;
+}
+
+static FuseJob mk_job(void) {
+  FuseJob j;
+  memset(&j, 0, sizeof j);
+  j.plan = &g_plan; j.app = app_cb; j.rom = rom_cb; j.fs = &g_fs;
+  j.reopen = reopen_cb; j.app_path = APP_PATH; j.tmp = TMP; j.out = OUT; j.pat = PAT;
+  j.scratch = g_scr; j.scratch_len = FUSE_RUN_SCRATCH; j.tick = tick_cb;
+  return j;
+}
+
+static FuStatus run(FuseResult* r) {
+  FuseJob j = mk_job();
+  g_tn = 0; g_reopen_calls = 0;
+  return fuse_sd_run(&j, r);
+}
+static FuStatus run_job(const FuseJob* j, FuseResult* r) { g_tn = 0; g_reopen_calls = 0; return fuse_sd_run(j, r); }
+
+static void clear_hooks(void) { g_th = 0; g_reopen_hook = 0; }
+
+/* ---- tick hooks ------------------------------------------------------------------------------ */
+
+static unsigned long g_w0, g_wlast;
+static int g_phase_seq[64], g_phase_n, g_finish_ticks;
+static bool h_count(int ph, uint32_t done, uint32_t total, int n) {
+  (void)total;
+  if (n == 0) g_w0 = rd_writes;
+  g_wlast = rd_writes;
+  if (g_phase_n == 0 || g_phase_seq[g_phase_n - 1] != ph) { if (g_phase_n < 64) g_phase_seq[g_phase_n++] = ph; }
+  if (ph == FUSE_PH_FINISH && done < 64u) g_finish_ticks++;
+  return true;
+}
+static bool h_cut(int ph, uint32_t done, uint32_t total, int n) {
+  (void)ph; (void)done; (void)total;
+  if (n == 0) rd_cut_sectors = g_cut_k;
+  return true;
+}
+static bool h_fail3(int ph, uint32_t done, uint32_t total, int n) {
+  (void)ph; (void)done; (void)total;
+  if (n == 3) rd_fail_at = 0;
+  return true;
+}
+static bool h_lie2(int ph, uint32_t done, uint32_t total, int n) {
+  (void)ph; (void)done; (void)total;
+  if (n == 2) rd_lie_after = 0;
+  return true;
+}
+static bool h_cancel5(int ph, uint32_t done, uint32_t total, int n) {
+  (void)ph; (void)done; (void)total;
+  return n != 5;
+}
+static bool h_lie_after_check(int ph, uint32_t done, uint32_t total, int n) {
+  (void)n;
+  if (ph == FUSE_PH_CHECK && done == total) rd_lie_writes = 1;
+  return true;
+}
+static bool h_readfail(int ph, uint32_t done, uint32_t total, int n) {
+  (void)total; (void)n;
+  if (ph == FUSE_PH_FINISH && done == 0) rd_fail_read_at = 0;
+  return true;
+}
+
+/* ---- reopen hooks ------------------------------------------------------------------------------ */
+
+static bool rh_fail(void) { return false; }
+static bool rh_tmp(void) { return put_file(TMP, (const uint8_t*)"x", 1); }
+static bool rh_trunc(void) {
+  FIL f; bool ok;
+  if (f_open(&f, OUT, FA_WRITE) != FR_OK) return false;
+  ok = f_lseek(&f, g_plan.total - 512u) == FR_OK && f_truncate(&f) == FR_OK;
+  return f_close(&f) == FR_OK && ok;
+}
+
+/* ---- cases -------------------------------------------------------------------------------------- */
+
+static void t_happy(int k) {
+  FuseResult r; FuStatus st; uint32_t len = 0;
+  int i; bool seq = true;
+  if (!mk_card(k)) { report("card", k, "mkfs/mount failed"); return; }
+  clear_hooks(); g_th = h_count; g_phase_n = 0; g_finish_ticks = 0;
+  st = run(&r);
+  clear_hooks();
+  check("happy_status", st == FU_OK && r.st == FU_OK && r.why == UV_NONE, "run did not end FU_OK");
+  check("happy_bytes_equal_reference", file_is_image(OUT), "fused file differs from the host-built reference image");
+  check("happy_crc_runs_clean", r.crc32 == g_expect_crc && r.runs == 1u && !exists(TMP) && r.pat_cleared,
+        "crc/runs/tmp/pat_cleared wrong");
+  for (i = 1; i < g_phase_n; i++) if (g_phase_seq[i] < g_phase_seq[i - 1]) seq = false;
+  check("happy_ticks_in_phase_order", seq && g_phase_n == 4 && g_phase_seq[0] == FUSE_PH_PREPARE &&
+        g_phase_seq[3] == FUSE_PH_FINISH && g_finish_ticks >= 16 && g_reopen_calls == 1, "phases wrong");
+  (void)len;
+}
+
+static void t_io_fail(int k) {
+  FuseResult r; FuStatus st;
+  if (!mk_card(k)) return;
+  g_th = h_fail3; st = run(&r); clear_hooks();
+  check("io_fail_chunk3", st == FU_IO && r.fail_at == 3u * FUSE_CHUNK, "want FU_IO at the 4th chunk");
+  check("io_fail_leaves_nothing", !exists(TMP) && !exists(OUT), "tmp or out left behind");
+}
+
+static void t_lie(int k) {
+  FuseResult r; FuStatus st; uint32_t before, len;
+  if (!mk_card(k)) return;
+  g_th = h_lie2; st = run(&r); clear_hooks();
+  remount();
+  check("lie_in_data_verify", st == FU_VERIFY && r.fail_at >= 2u * FUSE_CHUNK && r.fail_at < 3u * FUSE_CHUNK,
+        "want FU_VERIFY inside chunk 2");
+  check("lie_in_data_no_out", !exists(OUT), "out exists after a failed check");
+  /* old output present + verify failure -> old intact */
+  if (!mk_card(k)) return;
+  st = run(&r);
+  before = file_crc(OUT, &len);
+  g_th = h_lie2; st = run(&r); clear_hooks();
+  remount();
+  check("verify_fail_old_output_intact", st == FU_VERIFY && file_crc(OUT, &len) == before && len == g_plan.total,
+        "old output changed by a failed run");
+}
+
+static unsigned long dry_count(void) {
+  FuseResult r;
+  if (!mk_card(g_kind)) return 0;
+  g_th = h_count; g_phase_n = 0;
+  (void)run(&r); clear_hooks();
+  return g_wlast - g_w0;
+}
+
+static void t_balance(int k) {
+  static const char* nm[4] = { "balance_cut_1", "balance_cut_64", "balance_cut_mid", "balance_cut_last1" };
+  char name[48]; unsigned long cnt, cuts[4]; int c;
+  g_kind = k;
+  cnt = dry_count();
+  cuts[0] = 1; cuts[1] = 64; cuts[2] = cnt / 2; cuts[3] = cnt > 1 ? cnt - 1 : 1;
+  for (c = 0; c < 4; c++) {
+    FuseResult r; FuStatus st, st2; DWORD start, end; bool good, shared = false;
+    if (!mk_card(k)) return;
+    start = free_scan();
+    g_cut_k = (long)cuts[c]; g_th = h_cut;
+    st = run(&r); (void)st;
+    clear_hooks();
+    remount();
+    st2 = run(&r);
+    good = (st2 == FU_OK && file_is_image(OUT));
+    if (good) { (void)f_unlink(OUT); (void)f_unlink(TMP); }
+    else if (st2 == FU_SHARED_CHAIN && exists(TMP) && exists(OUT)) shared = true;   /* torn rename, caught by step 1 */
+    end = free_scan();
+    snprintf(name, sizeof name, "%s", nm[c]);
+    if (shared) {
+      report(name, k, end == free_scan() ? NULL : "unstable");
+    } else {
+      char why[96];
+      snprintf(why, sizeof why, "rerun st=%d, free %u -> %u (cut %lu of %lu)", (int)st2, (unsigned)start, (unsigned)end, cuts[c], cnt);
+      report(name, k, (good && end == start) ? NULL : why);
+    }
+  }
+}
+
+static bool fill_card_to(uint32_t keep_bytes) {
+  DWORD fr = free_scan(); uint32_t csz = (uint32_t)g_fs.csize * 512u; uint32_t keep = (keep_bytes + csz - 1u) / csz;
+  FIL f; bool ok;
+  if (fr <= keep + 4u) return false;
+  if (f_open(&f, "/FILLER.BIN", FA_CREATE_ALWAYS | FA_WRITE | FA_READ) != FR_OK) return false;
+  ok = f_expand(&f, (FSIZE_t)(fr - keep) * csz, 1) == FR_OK;
+  return f_close(&f) == FR_OK && ok;
+}
+
+static void t_full(int k) {
+  FuseResult r; FuStatus st; DWORD before;
+  if (!mk_card(k)) return;
+  if (!fill_card_to(8u * 1024u * 1024u)) { report("full_card_setup", k, "could not fill the card"); return; }
+  before = free_scan();
+  rd_snapshot();
+  st = run(&r);
+  check("full_card_no_space", st == FU_NO_SPACE, "want FU_NO_SPACE");
+  check("full_card_no_data_writes", data_sectors_changed() == 0u && !exists(TMP) && !exists(OUT) && free_scan() == before,
+        "data sector written, tmp left or space not returned");
+}
+
+/* R free fragments of exactly the clusters the image needs, separated by used clusters. */
+static bool frag_layout(uint32_t runs_wanted) {
+  uint32_t csz = (uint32_t)g_fs.csize * 512u, nc = (g_plan.total + csz - 1u) / csz;
+  uint32_t h = nc / runs_wanted, i; char nm[16]; FIL f;
+  for (i = 0; i < runs_wanted; i++) {
+    uint32_t hc = (i + 1u == runs_wanted) ? nc - (runs_wanted - 1u) * h : h;
+    snprintf(nm, sizeof nm, "/H%03u", (unsigned)i);
+    if (f_open(&f, nm, FA_CREATE_ALWAYS | FA_WRITE | FA_READ) != FR_OK) return false;
+    if (f_expand(&f, (FSIZE_t)hc * csz, 1) != FR_OK) { f_close(&f); return false; }
+    if (f_close(&f) != FR_OK) return false;
+    snprintf(nm, sizeof nm, "/S%03u", (unsigned)i);
+    if (f_open(&f, nm, FA_CREATE_ALWAYS | FA_WRITE | FA_READ) != FR_OK) return false;
+    if (f_expand(&f, csz, 1) != FR_OK) { f_close(&f); return false; }
+    if (f_close(&f) != FR_OK) return false;
+  }
+  {
+    DWORD rest = free_scan();
+    if (rest > 0) {
+      if (f_open(&f, "/FILL.BIN", FA_CREATE_ALWAYS | FA_WRITE | FA_READ) != FR_OK) return false;
+      if (f_expand(&f, (FSIZE_t)rest * csz, 1) != FR_OK) { f_close(&f); return false; }
+      if (f_close(&f) != FR_OK) return false;
+    }
+  }
+  for (i = 0; i < runs_wanted; i++) {
+    snprintf(nm, sizeof nm, "/H%03u", (unsigned)i);
+    if (f_unlink(nm) != FR_OK) return false;
+  }
+  return free_scan() == nc;
+}
+
+static void t_frag(int k) {
+  static const uint32_t rr[3] = { 60, 61, 64 };
+  FuseResult r; FuStatus st; DWORD before; char nm[40]; int i;
+  for (i = 0; i < 3; i++) {
+    if (!mk_card(k)) return;
+    snprintf(nm, sizeof nm, "frag_%u_layout", (unsigned)rr[i]);
+    if (!frag_layout(rr[i])) { report(nm, k, "could not build the fragment layout"); continue; }
+    before = free_scan();
+    rd_snapshot();
+    st = run(&r);
+    if (rr[i] == 60) {
+      check("frag_60_ok", st == FU_OK && r.runs == 60u && file_is_image(OUT), "60 runs must pass");
+    } else if (rr[i] == 61) {
+      check("frag_61_refused", st == FU_FRAGMENTED && r.runs == 61u, "61 runs must be FU_FRAGMENTED");
+      check("frag_61_no_data_written", data_sectors_changed() == 0u && !exists(TMP) && !exists(OUT) && free_scan() == before,
+            "data written, tmp left or space not returned");
+    } else {
+      check("frag_64_refused", st == FU_FRAGMENTED && r.runs > 63u, "more than 63 runs must be FU_FRAGMENTED");
+      check("frag_64_no_data_written", data_sectors_changed() == 0u && !exists(TMP) && free_scan() == before,
+            "data written, tmp left or space not returned");
+    }
+  }
+}
+
+static void t_cancel(int k) {
+  FuseResult r; FuStatus st; DWORD start;
+  if (!mk_card(k)) return;
+  start = free_scan();
+  g_th = h_cancel5; st = run(&r); clear_hooks();
+  check("cancel_tick5", st == FU_CANCELLED && !exists(TMP) && !exists(OUT), "cancel left files or wrong status");
+  check("cancel_balance", free_scan() == start, "space not returned after a cancel");
+}
+
+static void t_magic(int k) {
+  FuseResult r; FuStatus st; uint8_t save[8]; uint32_t at = 3u * FUSE_CHUNK - 4u;
+  if (!mk_card(k)) return;
+  memcpy(save, g_rom + at, 8); memcpy(g_rom + at, MAGIC, 8);        /* straddles a chunk edge */
+  st = run(&r);
+  memcpy(g_rom + at, save, 8);
+  check("magic_in_rom", st == FU_MAGIC_IN_ROM && !exists(TMP) && !exists(OUT), "magic in the ROM must stop the fuse");
+}
+
+static void t_swallowed(int k) {
+  FuseResult r; FuStatus st; uint32_t before, len, l2;
+  /* no old output: unlink finds nothing, the rename is swallowed, tmp is all that is left */
+  if (!mk_card(k)) return;
+  g_th = h_lie_after_check; st = run(&r); clear_hooks();
+  remount();
+  check("rename_swallowed_unverified", st == FU_UNVERIFIED && r.why == UV_TMP_LEFT && !r.pat_cleared, "want FU_UNVERIFIED / UV_TMP_LEFT");
+  check("rename_swallowed_tmp_kept", exists(TMP) && !exists(OUT), "tmp must survive, out absent");
+  /* an old output: the swallowed unlink makes the rename collide; both entries stay */
+  if (!mk_card(k)) return;
+  (void)run(&r);
+  before = file_crc(OUT, &len);
+  g_th = h_lie_after_check; st = run(&r); clear_hooks();
+  remount();
+  check("unlink_swallowed_old_intact", st == FU_IO && exists(TMP) && exists(OUT) && file_crc(OUT, &l2) == before && l2 == len,
+        "an entry vanished or the old output changed");
+}
+
+static void t_reopen_family(int k) {
+  FuseResult r; FuStatus st;
+  if (!mk_card(k)) return;
+  g_th = h_readfail; st = run(&r); clear_hooks();
+  check("sample_read_fail", st == FU_UNVERIFIED && r.why == UV_SAMPLE && file_is_image(OUT), "want UV_SAMPLE with out kept");
+  if (!mk_card(k)) return;
+  g_reopen_hook = rh_fail; st = run(&r); clear_hooks();
+  check("reopen_failed", st == FU_UNVERIFIED && r.why == UV_REOPEN && file_is_image(OUT), "want UV_REOPEN with out kept");
+  if (!mk_card(k)) return;
+  g_reopen_hook = rh_tmp; st = run(&r); clear_hooks();
+  check("tmp_recreated", st == FU_UNVERIFIED && r.why == UV_TMP_LEFT && exists(TMP) && exists(OUT), "want UV_TMP_LEFT, both kept");
+  if (!mk_card(k)) return;
+  g_reopen_hook = rh_trunc; st = run(&r); clear_hooks();
+  check("out_truncated", st == FU_UNVERIFIED && r.why == UV_SIZE, "want UV_SIZE");
+}
+
+/* tmp and out on one chain: a cross-folder rename cut between its two directory writes. */
+static bool build_shared(void) {
+  FuseResult r; int cut;
+  FuseJob j = mk_job();
+  j.out = "/gba/PokeLinkSim.gba";
+  if (run_job(&j, &r) != FU_OK) return false;
+  rd_snapshot();
+  for (cut = 0; cut < 8; cut++) {
+    FIL a, b; DWORD sa, sb;
+    rd_restore();
+    rd_cut_sectors = cut;
+    (void)f_rename("/gba/PokeLinkSim.gba", TMP);
+    if (!remount()) return false;
+    if (f_open(&a, TMP, FA_READ) == FR_OK) {
+      sa = a.obj.sclust; f_close(&a);
+      if (f_open(&b, "/gba/PokeLinkSim.gba", FA_READ) == FR_OK) {
+        sb = b.obj.sclust; f_close(&b);
+        if (sa != 0 && sa == sb) return true;
+      }
+    }
+  }
+  return false;
+}
+
+static void t_shared(int k) {
+  FuseResult r; FuStatus st; DWORD before; FuseJob j;
+  FIL f;
+  if (!mk_card(k)) return;
+  if (!build_shared()) { report("shared_chain_setup", k, "could not tear a rename between its two writes"); return; }
+  j = mk_job(); j.out = "/gba/PokeLinkSim.gba";
+  before = free_scan();
+  st = run_job(&j, &r);
+  check("shared_chain_refused", st == FU_SHARED_CHAIN && exists(TMP) && exists("/gba/PokeLinkSim.gba") && free_scan() == before,
+        "want FU_SHARED_CHAIN with both entries and the free count untouched");
+  check("shared_chain_direct", fuse_sd_shared_chain((FIL*)(void*)g_scr, TMP, "/gba/PokeLinkSim.gba") == FU_SHARED_CHAIN, "direct call");
+  /* two empty files: sclust 0 on both, not a shared chain */
+  if (!mk_card(k)) return;
+  if (!put_file(TMP, 0, 0) || !put_file(OUT, 0, 0)) { report("two_empty_setup", k, "setup"); return; }
+  check("two_empty_not_shared", fuse_sd_shared_chain(&f, TMP, OUT) == FU_OK, "two 0 B files are not a shared chain");
+  check("two_empty_out_kept_by_guard", run(&r) == FU_OUT_KEEP && exists(OUT) && exists(TMP),
+        "rev 4: a 0 B out is not fused-shaped, step 0 refuses before step 1");
+  /* empty tmp + fused-shaped out: the run succeeds */
+  if (!mk_card(k)) return;
+  (void)run(&r);
+  if (!put_file(TMP, 0, 0)) { report("empty_tmp_setup", k, "setup"); return; }
+  check("empty_tmp_fused_out_ok", run(&r) == FU_OK && file_is_image(OUT) && !exists(TMP), "empty tmp must be replaced");
+}
+
+static void t_scratch_rom(int k) {
+  FuseResult r; FuStatus st; FuseJob j; unsigned long w;
+  if (!mk_card(k)) return;
+  j = mk_job(); j.scratch = (uint8_t*)(uintptr_t)0x08000000u;
+  w = rd_writes;
+  st = run_job(&j, &r);
+  check("scratch_in_rom_refused", st == FU_PLAN && rd_writes == w && !exists(TMP), "a ROM-window scratch must be refused before any write");
+  j = mk_job(); j.scratch = g_scr + 2;
+  st = run_job(&j, &r);
+  check("scratch_misaligned_refused", st == FU_PLAN && rd_writes == w, "a misaligned scratch must be refused");
+}
+
+static bool mk_pat(bool with_dir) {
+  FIL f; (void)f;
+  if (with_dir && f_mkdir("/PATCH") != FR_OK) return false;
+  return !with_dir || (put_file(PAT, (const uint8_t*)"p", 1) && put_file("/PATCH/PokeLinkSim-artless.pat", (const uint8_t*)"a", 1) &&
+                       put_file("/PATCH/other.pat", (const uint8_t*)"o", 1));
+}
+
+static void t_pat(int k) {
+  FuseResult r; FuStatus st;
+  if (!mk_card(k) || !mk_pat(true)) return;
+  st = run(&r);
+  check("pat_cleared", st == FU_OK && r.pat_cleared && !exists(PAT), "the add-on cache entry must be gone after FU_OK");
+  check("pat_others_untouched", exists("/PATCH/PokeLinkSim-artless.pat") && exists("/PATCH/other.pat"), "another .pat was touched");
+  if (!mk_card(k)) return;
+  st = run(&r);
+  check("pat_no_dir", st == FU_OK && r.pat_cleared, "no /PATCH folder is still cleared");
+  if (!mk_card(k) || !mk_pat(true)) return;
+  g_th = h_lie2; st = run(&r); clear_hooks(); remount();
+  check("pat_kept_on_verify_fail", st == FU_VERIFY && exists(PAT) && !r.pat_cleared, "a failed run must leave /PATCH alone");
+  if (!mk_card(k)) return;
+  if (!mk_pat(true)) return;
+  g_th = h_lie_after_check; st = run(&r); clear_hooks(); remount();
+  check("pat_kept_on_unverified", st == FU_UNVERIFIED && exists(PAT) && !r.pat_cleared, "an unverified run must leave /PATCH alone");
+}
+
+/* ---- rev 4: locate + out guard ------------------------------------------------------------------- */
+
+static FuseApp mk_app_desc(void) {
+  FuseApp a;
+  a.app_len = APP_LEN; a.app_crc = g_app_crc; a.rec_off = REC_OFF; a.scratch = g_loc; a.scratch_len = FUSE_LOC_SCRATCH;
+  return a;
+}
+
+static bool put_hint(const char* text) { return (f_mkdir("/SAVER") == FR_OK || exists("/SAVER")) && put_file("/SAVER/Recently play.txt", (const uint8_t*)text, (uint32_t)strlen(text)); }
+
+static void t_hints(int k) {
+  FuseApp a = mk_app_desc(); char path[256]; FuStatus st; uint8_t* alt; unsigned long r0;
+  char longline[400];
+  if (!mk_card(k)) return;
+  put_file(APP_PATH, g_app, APP_LEN);
+  put_hint("/gba/PokeLinkSim-artless.gba\n/gba/older.gba\n/gba/oldest.gba\n");
+  st = fuse_sd_find_hint(&a, path);
+  check("hint_ok", st == FU_OK && strcmp(path, APP_PATH) == 0, "first line must be found");
+  put_hint("/gba/PokeLinkSim-artless.gba   \r\n/gba/older.gba\r\n");
+  st = fuse_sd_find_hint(&a, path);
+  check("hint_crlf_spaces", st == FU_OK && strcmp(path, APP_PATH) == 0, "CRLF and trailing spaces must trim");
+  put_hint("/gba/Other.gba\n");
+  big_file("/gba/Other.gba", 20u * 1024u * 1024u, 0);
+  r0 = rd_reads;
+  st = fuse_sd_find_hint(&a, path);
+  check("hint_points_elsewhere", st == FU_NOT_FOUND && rd_reads - r0 < 64u && path[0] == 0, "size mismatch must stop at the directory entry");
+  f_unlink("/SAVER/Recently play.txt"); f_unlink("/SAVER");
+  st = fuse_sd_find_hint(&a, path);
+  check("hint_missing_file", st == FU_NOT_FOUND, "a missing hint file is FU_NOT_FOUND, never FU_IO");
+  alt = malloc(APP_LEN); memcpy(alt, g_app, APP_LEN);
+  alt[0x4000] ^= 1;
+  put_file(APP_PATH, alt, APP_LEN); put_hint("/gba/PokeLinkSim-artless.gba\n");
+  check("hint_crc_mismatch", fuse_sd_find_hint(&a, path) == FU_NOT_FOUND, "one flipped byte must fail the CRC proof");
+  memcpy(alt, g_app, APP_LEN);
+  put32(alt + REC_OFF + 8, 0x00400000u); put32(alt + REC_OFF + 12, 0x01000000u); alt[REC_OFF + 15] = 0x55; alt[REC_OFF + 19] = 0x66;
+  put_file(APP_PATH, alt, APP_LEN);
+  check("hint_record_bytes_ignored", fuse_sd_find_hint(&a, path) == FU_OK, "the 16 bytes after the magic are outside the CRC");
+  free(alt);
+  put_file(APP_PATH, g_app, APP_LEN);
+  longline[0] = '/'; memset(longline + 1, 'a', 298); longline[299] = '\n'; longline[300] = 0;
+  put_hint(longline);
+  check("hint_too_long", fuse_sd_find_hint(&a, path) == FU_NOT_FOUND, "a >= 256 B line must be refused");
+  check("is_app_direct", fuse_sd_is_app(&a, APP_PATH) && !fuse_sd_is_app(&a, "/gba/nothere.gba"), "is_app yes/no");
+}
+
+static void listing(char* out, size_t cap) {
+  static const char* dirs[3] = { "/", "/gba", APP_DIR };
+  int d; out[0] = 0;
+  for (d = 0; d < 3; d++) {
+    DIR dir; FILINFO fi;
+    if (f_opendir(&dir, dirs[d]) != FR_OK) continue;
+    while (f_readdir(&dir, &fi) == FR_OK && fi.fname[0]) {
+      char one[300]; snprintf(one, sizeof one, "%s/%s:%lu;", dirs[d], fi.fname, (unsigned long)fi.fsize);
+      if (strlen(out) + strlen(one) + 1 < cap) strcat(out, one);
+    }
+    f_closedir(&dir);
+  }
+}
+
+static void t_outguard(int k) {
+  FuseResult r; FuStatus st; FuseJob j; DWORD fs0; bool ex = false;
+  char l0[4096], l1[4096]; uint8_t hdr[0xC0]; uint32_t len, crc0;
+  if (!mk_card(k)) return;
+  /* the running file is already named PokeLinkSim.gba */
+  put_file("/gba/PokeLinkSim.gba", g_app, APP_LEN);
+  j = mk_job(); j.app_path = "/gba/PokeLinkSim.gba"; j.out = "/GBA/pokelinksim.gba";
+  fs0 = free_scan(); listing(l0, sizeof l0); rd_snapshot();
+  st = run_job(&j, &r); listing(l1, sizeof l1);
+  check("out_is_app", st == FU_OUT_KEEP && free_scan() == fs0 && strcmp(l0, l1) == 0 && rd_changed(g_chg, SECTORS) == 0u &&
+        !fuse_sd_out_ok("/GBA/pokelinksim.gba", "/gba/PokeLinkSim.gba", &ex) && ex, "writing over the running file");
+  /* an artless image as out */
+  if (!mk_card(k)) return;
+  put_file(OUT, g_app, APP_LEN);
+  st = run(&r);
+  crc0 = file_crc(OUT, &len);
+  check("out_artless_kept", st == FU_OUT_KEEP && len == APP_LEN && crc0 == crc32_update(0, g_app, APP_LEN) && !exists(TMP),
+        "an artless file named PokeLinkSim.gba was replaced");
+  /* a foreign 20 MiB file */
+  if (!mk_card(k)) return;
+  mk_hdr(hdr, "OTHERGAME", "ZZZZ", 0, 0x96);
+  big_file(OUT, 20u * 1024u * 1024u, hdr);
+  st = run(&r);
+  check("out_foreign_kept", st == FU_OUT_KEEP && !exists(TMP) && !fuse_sd_out_ok(OUT, APP_PATH, &ex) && ex, "a foreign file was replaced");
+  /* an earlier fused-shaped output */
+  if (!mk_card(k)) return;
+  memcpy(hdr, g_expect, 0xC0);
+  big_file(OUT, 17u * 1024u * 1024u, hdr);
+  check("out_ok_fused_shaped", fuse_sd_out_ok(OUT, APP_PATH, &ex) && ex, "fused-shaped out must pass the guard");
+  st = run(&r);
+  check("out_fused_replaced", st == FU_OK && file_is_image(OUT) && !exists(TMP), "an earlier fused copy must be replaced");
+  /* tmp in the app folder, out in the card folder */
+  if (!mk_card(k)) return;
+  j = mk_job(); j.out = "/gba/PokeLinkSim.gba";
+  st = run_job(&j, &r);
+  check("out_other_folder", st == FU_OK && file_is_image("/gba/PokeLinkSim.gba") && !exists(TMP) && !exists(OUT), "rename across folders");
+  check("out_ok_absent", fuse_sd_out_ok("/gba/NoSuch.gba", APP_PATH, &ex) && !ex, "absent out is fine and reported absent");
+}
+
+static void t_free(int k) {
+  uint32_t kib = 0;
+  if (!mk_card(k)) return;
+  check("free_ok", fuse_sd_free(&g_fs, g_plan.total, &kib) == FU_OK && kib > 30u * 1024u, "a fresh 64 MiB card holds the image");
+  if (!fill_card_to(8u * 1024u * 1024u)) return;
+  check("free_short", fuse_sd_free(&g_fs, g_plan.total, &kib) == FU_NO_SPACE && kib >= 7u * 1024u && kib <= 9u * 1024u, "8 MiB free is short");
+}
+
+int main(void) {
+  int k;
+  mk_inputs();
+  for (k = 0; k < 2; k++) {
+    clear_hooks();
+    t_happy(k); t_io_fail(k); t_lie(k); t_balance(k); t_full(k); t_frag(k); t_cancel(k);
+    t_magic(k); t_swallowed(k); t_reopen_family(k); t_shared(k); t_scratch_rom(k); t_pat(k);
+    t_hints(k); t_outguard(k); t_free(k);
+  }
+  printf("CASES %d/%d\n", g_pass, g_total);
+  return g_fail ? 1 : 0;
+}

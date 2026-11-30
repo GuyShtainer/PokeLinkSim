@@ -1,8 +1,8 @@
 /* NEW (pls-902, F3a). The FatFs engine of the on-cart fuser; see fuse_sd.h and
  * docs/plans/fuse-users-rom.md section 2. FatFs + fuse_core only (host-testable).
  *
- * Rules this file keeps (plan 1f): every byte given to f_write is in the caller's scratch,
- * copied there in normal mode between FatFs calls; wr() is the ONLY f_write and refuses a
+ * Rules this file keeps (plan 1f): every byte given to the write call is in the caller's scratch,
+ * copied there in normal mode between FatFs calls; wr() is the ONLY write call and refuses a
  * source in the ROM window (0x08000000..0x0DFFFFFF). The game ROM is read through the
  * caller's RomReadFn, never opened for write. No recursion, no goto, every loop bounded by
  * the image size (<= 20 MiB / 32 KiB chunks). */
@@ -65,7 +65,7 @@ static bool names_equal(const char* x, const char* y) {
 
 static bool missing(FRESULT fr) { return fr == FR_NO_FILE || fr == FR_NO_PATH; }
 
-/* The ONE f_write. A ROM-resident source would write the bootloader and report success
+/* The ONE write. A ROM-resident source would write the bootloader and report success
  * (docs/kb/gotchas-and-techniques.md section 6): refuse it. */
 static bool wr(FIL* fp, const void* src, uint32_t n) {
   UINT bw = 0;
@@ -113,11 +113,10 @@ static FuStatus out_check(FIL* fp, const char* out, const char* app_path, bool* 
   FuStatus st = FU_OK;
   *exists = (fr == FR_OK);
   if (fr != FR_OK && !missing(fr)) return FU_IO;
-#ifndef FUSE_TEST_SKIP_OUT_GUARD   /* planted-red build: the guard is gone */
   if (names_equal(out, app_path)) st = FU_OUT_KEEP;
   else if (*exists && !fused_shaped(fp)) st = FU_OUT_KEEP;
-#else
-  (void)app_path;
+#ifdef FUSE_TEST_SKIP_OUT_GUARD   /* planted-red build: the guard says yes to everything */
+  st = FU_OK;
 #endif
   if (*exists) (void)f_close(fp);
   return st;
@@ -285,7 +284,7 @@ static FuStatus stage_write(Ctx* c, uint32_t* crc_out) {
 }
 
 static FuStatus stage_check(Ctx* c, uint32_t want_crc) {
-  uint32_t total = c->j->plan->total, pos = 0u, n = 0u, crc = 0u, guard;
+  uint32_t total = c->j->plan->total, pos = 0u, crc = 0u, guard;
   FuStatus st;
   if (f_close(c->fp) != FR_OK) return FU_IO;
   if (f_open(c->fp, c->j->tmp, FA_READ) != FR_OK) return FU_IO;
