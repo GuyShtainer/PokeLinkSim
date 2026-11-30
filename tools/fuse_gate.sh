@@ -217,6 +217,7 @@ grep -q '^PLANTED-RED E3: .*: ok$' "$SCR/e2.log"
 E2_LINES="$(grep -E '^(E2 GAMES|E2b CASES|E3 CASES|E4 CASES|E5 CASES|PLANTED-RED)' "$SCR/e2.log")"
 # F3c planted-red: rom_known_match forced true (-DROM_KNOWN_PLANT_ALL) -> the flipped-game cases must go RED.
 step "F3c planted-red: rom_known_match forced true, E5 must fail the flipped cases"
+rm -rf build-vsd-pr PokeLinkSim-vsd-pr.elf PokeLinkSim-vsd-pr.gba PokeLinkSim-vsd-pr.map
 make VSD=1 BUILD=build-vsd-pr PROJ=PokeLinkSim-vsd-pr EXTRA_DEFS=-DROM_KNOWN_PLANT_ALL all 2>&1 | tail -1
 if FUSE_E2_STEM=PokeLinkSim-vsd-pr "$PY" tools/fuse_e2.py --out "$SCR/e5pr" --only e5 > "$SCR/e5pr.log" 2>&1; then
   echo "planted-red E5 stayed GREEN"; false
