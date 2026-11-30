@@ -43,7 +43,7 @@ HOLD_RE = re.compile(r"^h(\d+):(\S+)$")
 BASELINE_STEPS = (
     "w240,@menu,DOWN,A,w120,@s1_list,DOWN,A,w30,DOWN,A,w30,START,w30,@s2_empty,A,w120,"
     "L,L,L,L,L,L,L,w30,A,A,w120,L,L,w30,RIGHT,A,A,w60,@s2_1,START,w260,@s5,A,w40,@s6,"
-    "w900,@done"
+    "w1000,@done"
 )
 
 
