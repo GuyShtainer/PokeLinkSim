@@ -966,6 +966,7 @@ static void t_free(int k) {
 
 int main(void) {
   int k;
+  setvbuf(stdout, NULL, _IOLBF, 0);   /* N3: a SIGALRM _exit keeps every line before the hang */
   mk_inputs();
   for (k = 0; k < 2; k++) {
     clear_hooks();

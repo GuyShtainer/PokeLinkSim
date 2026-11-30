@@ -26,3 +26,6 @@ POKELINKSIM LOCAL CHANGES TO THIS COPY
   (ulen > tlen) as well as at the end of the chain, so a FAT entry that points back into
   the chain cannot loop forever. Marked "PokeLinkSim: bounded walk, F3a re-verify R2".
   The caller still sees FR_NOT_ENOUGH_CORE, because ulen > tlen. Re-apply on a FatFs update.
+
+POKELINKSIM NOTE (N3): after the bounded CREATE_LINKMAP walk returns FR_NOT_ENOUGH_CORE on a looped chain,
+tbl[0] is no longer the real required map size; callers that log it (rom_art.c) log a bound, not a need.

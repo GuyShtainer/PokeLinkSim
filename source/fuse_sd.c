@@ -192,6 +192,9 @@ static bool job_ok(const FuseJob* j) {
   if (p->rom_len != FUSE_ROM_BYTES || p->total > FUSE_LIMIT) return false;
   if (p->rom_off < p->app_len || p->rom_off % FUSE_ALIGN != 0u) return false;
   if (p->total != p->rom_off + p->rom_len + FUSE_TAIL) return false;
+  /* N2: R1's stale-tmp shortcut assumes every allocation step but the last leaves the tmp at
+   * <= FUSE_ROM_BYTES, i.e. app + tail fit in the final 1 MiB step. Refuse a larger app. */
+  if (p->rom_off + FUSE_TAIL > MIB) return false;
   if (p->rec_off + FUSE_REC_BYTES > p->app_len) return false;
   return scratch_ok(j->scratch, j->scratch_len, FUSE_RUN_SCRATCH);
 }

@@ -38,17 +38,13 @@ step() { STEP="$1"; echo "=== $1"; }
 MINCASES=30
 FUSESD_CASES=152   # host_fusesd: the exact case total (n/n); a case lost to a silent return is RED
 FUSESD_TIMEOUT=900 # seconds; a hang is RED
-# tmo SECS CMD...: run with a timeout (timeout/gtimeout if present, else a bash watchdog); 124 on expiry
+# tmo SECS CMD...: run with coreutils timeout (kills the whole run on expiry; 124). N1: no bash
+# fallback, which killed only the wrapper and left a hung test binary running.
 tmo() {
   local secs="$1" t; shift
   t="$(command -v timeout || command -v gtimeout || true)"
-  if [ -n "$t" ]; then "$t" "$secs" "$@"; return; fi
-  "$@" & local pid=$!
-  ( sleep "$secs"; kill -9 "$pid" 2>/dev/null ) & local wd=$!
-  local rc=0; wait "$pid" || rc=$?
-  kill "$wd" 2>/dev/null || true
-  [ "$rc" -eq 137 ] && rc=124
-  return "$rc"
+  [ -n "$t" ] || { echo "fuse_gate: needs coreutils timeout (brew install coreutils)" >&2; return 124; }
+  "$t" "$secs" "$@"
 }
 
 step "tui_gate (existing gate, no --stack)"
