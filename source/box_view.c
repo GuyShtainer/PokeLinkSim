@@ -199,14 +199,14 @@ static void draw_tab(int x, int w, const char* label, bool active, bool dim_labe
 }
 
 void boxview_tab_done(bool active, const char* done_label, bool ready) {
-  assert(!done_label || done_label[0]);
   assert(!done_label || strlen(done_label) < 16);    /* tpick_done_label's buffer */
+  if (done_label && !done_label[0]) return;          /* "" = no DONE tab (single-pick S3) */
   draw_tab(169, 71, done_label ? done_label : "DONE", active, !ready);
 }
 
 void boxview_tabs(int focus, const char* done_label, bool ready) {
   assert(focus >= -1 && focus <= 1);
-  assert(!done_label || done_label[0]);
+  assert(!done_label || strlen(done_label) < 16);
   draw_tab(0, 77, "PKMN DATA", false, false);               /* never focused */
   draw_tab(77, 92, "PARTY", focus == 0, false);
   boxview_tab_done(focus == 1, done_label, ready);

@@ -1862,7 +1862,7 @@ static void tp_footer(const TpCtx* c) {
   } else if (c->party_open) {
     ui_text(178, 152, UI_DIM, "B:close");
   } else {
-    ui_text(80, 152, UI_DIM, "A:menu SEL:sum ST:ok");
+    ui_text(80, 152, UI_DIM, c->st.single ? "A:menu SEL:sum" : "A:menu SEL:sum ST:ok");   /* single mode has no START */
   }
 }
 
@@ -1874,6 +1874,7 @@ static void tp_full(TpCtx* c) {
   char bn[16], dl[16];
   siprintf(bn, "BOX %d", st->box + 1);
   tpick_done_label(st, dl);
+  if (st->single) dl[0] = 0;                         /* no DONE tab in single-pick */
   bool ready = tpick_done_ready(st);
   ui_clear();
   boxview_wallpaper(c->wp[st->box]);
@@ -1916,6 +1917,7 @@ static void tp_tabs(const TpCtx* c) {
   assert(st->tab <= 1);
   char dl[16];
   tpick_done_label(st, dl);
+  if (st->single) dl[0] = 0;                         /* no DONE tab in single-pick */
   bool ready = tpick_done_ready(st);
   if (c->party_open) boxview_tab_done(false, dl, ready);
   else boxview_tabs(st->focus == TF_TABS ? st->tab : -1, dl, ready);
