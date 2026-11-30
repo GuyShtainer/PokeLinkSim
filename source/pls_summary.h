@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "gen3_mon.h"
+#include "pls_nav.h"   /* PlsGetFn, pls_nav_next */
 
 /* Game-faithful paged Pokemon summary (view-only) -- a port of PokeDNA's pdna_summary
  * cards, view side only. 9 cards (INFO / SKILLS / IVs / EVs / BATTLE MOVES / CONTEST MOVES /
@@ -20,7 +21,7 @@ void pls_inspect_icon(const PkMon* p, PlsIconFn icon, void* ctx);
 /* Navigable form: get(i, ctx) returns mon i of `count` (NULL = skip that slot). Up/Down move
  * to the previous/next non-NULL mon (no wrap) and the current card stays. get(idx) is called
  * last for the mon on screen when it is entered. */
-typedef const PkMon* (*PlsGetFn)(int i, void* ctx);
+/* PlsGetFn is declared in pls_nav.h. */
 void pls_inspect_nav(PlsGetFn get, void* ctx, int idx, int count, PlsIconFn icon, void* ictx);
 
 /* Gen-3 origin-game id -> name (verbatim from PokeDNA pdna_edit.c). */

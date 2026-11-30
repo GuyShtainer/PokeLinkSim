@@ -79,6 +79,7 @@ host host_tanim "" $S/trade_anim.c
 host host_romart "" $S/rom_map.c $S/rom_lz77.c $S/rom_mon.c $S/rom_wallpaper.c $S/rom_hand.c
 host host_romsprite "" $S/rom_sprite.c $S/rom_lz77.c $S/rom_map.c $S/rom_mon.c
 host host_artbuf "-Wall" $S/artbuf.c
+host host_nav "-Wall" $S/pls_nav.c
 }
 step "host sf (PLS_SF_REQUIRE=1)"
 PLS_SF_REQUIRE=1 sh tools/build_sf_host.sh

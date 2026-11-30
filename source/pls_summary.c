@@ -444,15 +444,6 @@ static const u16* portrait_fetch(const PkMon* p, bool back) {
 /* ---- the screen -------------------------------------------------------------------------- */
 typedef struct { const u16* spr; int anim_t, lastkey; bool back; } Portrait;
 
-static const PkMon* nav_step(PlsGetFn get, void* ctx, int* idx, int count, int dir) {
-  assert(get != NULL && (dir == 1 || dir == -1));
-  for (int i = *idx + dir; i >= 0 && i < count; i += dir) {
-    const PkMon* m = get(i, ctx);
-    if (m && m->species != 0) { *idx = i; return m; }
-  }
-  return NULL;                              /* nothing further that way: stay */
-}
-
 /* one idle frame of the portrait animation (pure CPU, 0 SD reads) */
 static void portrait_tick(const PkMon* p, Portrait* pt, bool anim) {
   assert(p != NULL && pt != NULL);
@@ -495,8 +486,8 @@ void pls_inspect_nav(PlsGetFn get, void* ctx, int idx, int count, PlsIconFn icon
     if (hit & (KEY_RIGHT | KEY_R)) { card = (card + 1) % NCARDS; dirty = true; }
     if (hit & KEY_SELECT) { pt.back = !pt.back; fetch = true; dirty = true; }
     if (hit & (KEY_UP | KEY_DOWN)) {
-      const PkMon* q = nav_step(get, ctx, &idx, count, (hit & KEY_UP) ? -1 : 1);
-      if (q) { p = q; pt.back = false; fetch = true; dirty = true; }
+      int ni = pls_nav_next(get, ctx, idx, count, (hit & KEY_UP) ? -1 : 1);
+      if (ni != idx) { idx = ni; p = get(idx, ctx); pt.back = false; fetch = true; dirty = true; }
     }
   }
   if (artbuf_holder() == AB_PORTRAIT) artbuf_give(AB_PORTRAIT);
