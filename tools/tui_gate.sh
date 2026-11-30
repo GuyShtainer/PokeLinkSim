@@ -161,9 +161,13 @@ cmp "/tmp/gate-tui-$LANE-baseline/saves_Emerald.sav.post.sav" "$HOME/.cache/poke
 # after a pose flip, A4 a canary poke zeroes s_cache. A missing card-rom or ROM is a red, not a skip.
 step "probe build (PLS_SWAP_PROBE)"
 make VSD=1 BUILD=build-probe PROJ=PokeLinkSim-probe EXTRA_DEFS=-DPLS_SWAP_PROBE all 2>&1 | tail -1
-step "ROM pose-swap probe (A1-A6 on card-rom)"
+step "ROM pose-swap probe (A1-A8 on card-rom)"
 rm -rf "/tmp/gate-tui-$LANE-probe"
-"$PY" tools/swap_probe.py --rom PokeLinkSim-probe.gba --out "/tmp/gate-tui-$LANE-probe"
+probe_out="/tmp/gate-tui-$LANE-probe.txt"
+"$PY" tools/swap_probe.py --rom PokeLinkSim-probe.gba --out "/tmp/gate-tui-$LANE-probe" | tee "$probe_out"
+n_pass="$(grep -c '^PASS A[1-8] ' "$probe_out" || true)"
+[ "$n_pass" -eq 8 ] || { echo "swap_probe: $n_pass PASS lines, expected 8 (A1-A8)"; false; }
+grep -q '^PASS A7 ' "$probe_out" && grep -q '^PASS A8 ' "$probe_out"
 
 # 8. stack (rebuilds build/ and build_turbo/ with the call-graph flags; no -j: *.su races)
 stack() { # stack ELF BUILD_DIR MAKE_TARGET
