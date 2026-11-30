@@ -141,4 +141,12 @@ void ui_fill_rect(int x, int y, int w, int h, u16 color);
  * (clean prefix, no '~'). */
 void ui_name_chip(int x, int y, int w, int h, u16 bg, u16 ink, const char* name);
 
+/* Tight-spaced face (1 px/glyph narrower), ported from PokeDNA. */
+int ui_ptext_w_tight(const char* s);
+int ui_ptext_tight(int x, int y, u16 ink, const char* s);
+int ui_ptext_fit_tight(int x, int y, int maxw, u16 ink, const char* s);
+int ui_ptext_fit_shadow_tight(int x, int y, int maxw, u16 ink, u16 shadow, const char* s);
+/* Coloured w*h type chip: normal face, then tight face, then abbreviation, centred. */
+void ui_type_chip(int x, int y, int w, int h, uint8_t type_id);
+
 #endif /* UI_H */

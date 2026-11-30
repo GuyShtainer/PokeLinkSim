@@ -1862,7 +1862,7 @@ static void tp_render(TpCtx* c, uint16_t dirty) {
 static void tp_icon_cb(int x, int y, void* ctx) {
   int slot = *(const int*)ctx;
   if (boxoam_slot_has_icon(slot)) boxoam_cell_blit(slot, x, y, 0, 0, UI_SCR_W, UI_SCR_H, false);
-  else ui_text(28, 42, UI_DIM, "(no art)");
+  else ui_ptext(46 - ui_ptext_w("(no art)") / 2, 42, UI_DIM, "(no art)");   /* centred in the 12..79 portrait box */
 }
 
 static void tp_summary(const TpCtx* c) {
