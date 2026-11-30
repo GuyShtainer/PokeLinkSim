@@ -58,6 +58,8 @@
 #include "tpick_core.h"   /* PC-box trade picker state machine (pure C) */
 #include "box_party.h"   /* PC party panel */
 #include "pls_summary.h"  /* PokeDNA-look 8-card stats view (view-only) */
+#include "tlist_core.h"   /* tl_game_label */
+#include "app_borrow.h"
 
 /* All app files live in one folder (created at startup) so the SD root stays tidy.
  * Put PokeLinkSim.gba in /pokelinksim/ too and everything sits together. */
@@ -106,6 +108,7 @@ static u8      EWRAM_BSS g_save[G3_SAVE_FILE_SIZE];
 static u8      EWRAM_BSS g_sb1[G3_SAVEBLOCK1_BYTES];
 static BrEntry EWRAM_BSS g_entries[BR_MAX];
 static int     g_nentries = 0;
+static PkMon   EWRAM_BSS s_prev_mon;   /* ONE scratch mon for the trade-preview party decode */
 static uint32_t s_scan_gen = 0;      /* +1 per directory scan: g_entries was rewritten */
 static char    EWRAM_BSS g_cwd[PATH_MAX];
 static int     g_trade_mode = 0;   /* browse accepts ANY Gen-3 save (incl. FRLG) */
@@ -280,6 +283,17 @@ static bool fill_save_preview(BrEntry* e, const char* fname, u32 sz) {
     e->tid_secret = info.tid_secret;
     copy_trunc(e->trainer, info.trainer_name, sizeof(e->trainer));
     e->party_n = 0;
+    TradeLayout L;
+    if (trade_layout(tg, &L)) {            /* party at the game's own SB1 offsets (FRLG != RSE) */
+      int cnt = g_sb1[L.party_count_off];
+      if (cnt > 6) cnt = 6;
+      for (int i = 0; i < cnt; i++) {
+        if (!pk_decode_mon(g_sb1 + L.party_off + i * 100, true, &s_prev_mon) || !s_prev_mon.species) continue;
+        e->pspecies[e->party_n] = s_prev_mon.species;
+        e->plevel[e->party_n]   = s_prev_mon.level;
+        e->party_n++;
+      }
+    }
     return true;
   }
 
@@ -362,6 +376,25 @@ static int browse_scan_kind(BrKind kind) {
 }
 
 static int browse_scan(void) { return browse_scan_kind(BR_SAV); }
+
+#ifndef PLS_TURBO
+#define ENTRIES_CANARY 0x5A5AC3C3u
+uint8_t* app_entries_tail(uint32_t need) {
+  uint32_t room = (uint32_t)(BR_MAX - g_nentries) * (uint32_t)sizeof(BrEntry);
+  if (need + 4u > room) return NULL;
+  uint32_t c = ENTRIES_CANARY;
+  memcpy((uint8_t*)&g_entries[BR_MAX] - 4, &c, 4);
+  return (uint8_t*)&g_entries[g_nentries];
+}
+bool app_entries_canary_ok(void) {
+  uint32_t c;
+  memcpy(&c, (uint8_t*)&g_entries[BR_MAX] - 4, 4);
+  return c == ENTRIES_CANARY;
+}
+#else
+uint8_t* app_entries_tail(uint32_t need) { (void)need; return NULL; }
+bool app_entries_canary_ok(void) { return true; }
+#endif
 
 static int br_rows(void) { return g_nentries + (at_root() ? 0 : 1); }
 
