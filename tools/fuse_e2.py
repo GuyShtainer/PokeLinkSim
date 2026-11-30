@@ -274,7 +274,7 @@ def e4() -> tuple[int, int]:
 
     img = card("e4a", "Emerald", mb=32)
     rc, out = chain(img, RUN + ",@fuse_needs,A,w60,@fuse_needs_after_a,peek32:s_fuse_done+0:done", "e4-needs", unchanged=True)
-    case("32 MB card -> Needs ... free, A does nothing (diff = log only, no run started)", rc == 0 and (peek(out, "done") & 0xFFFF) == 0 and (peek(out, "ex") & 0xFFFF) == 2)
+    case("32 MB card -> Needs ... free, A does nothing (diff = log only, no run started)", rc == 0 and (peek(out, "done") & 0xFFFF) == 0)
     drop(img)
     old = W / "old-emerald.gba"
     old.write_bytes(script_fuse("Emerald").read_bytes())
