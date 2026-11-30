@@ -47,6 +47,18 @@ int main(void) {
   (void)artbuf_take(AB_WALLPAPER);                       /* a re-take clears the soft mark */
   CHECK(artbuf_take(AB_ANIM) == NULL, "re-take by the holder makes the hold hard again");
   artbuf_give(AB_WALLPAPER);
+  /* AB_PORTRAIT (L2): a valid owner; it steals the WALLPAPER soft hold; AB_COUNT is not an owner */
+  uint8_t* w = artbuf_take(AB_WALLPAPER);
+  artbuf_soft(AB_WALLPAPER);
+  uint8_t* pt = artbuf_take(AB_PORTRAIT);
+  CHECK(pt != NULL && pt == w && artbuf_holder() == AB_PORTRAIT, "AB_PORTRAIT steals the WALLPAPER soft hold");
+  CHECK(artbuf_cached(AB_WALLPAPER) == NULL, "the steal dropped the wallpaper cache");
+  CHECK(artbuf_take(AB_WALLPAPER) == NULL, "portrait hold is hard");
+  CHECK(artbuf_take(AB_COUNT) == NULL, "AB_COUNT is not an owner");
+  artbuf_give(AB_WALLPAPER);
+  CHECK(artbuf_holder() == AB_PORTRAIT, "give by a non-holder is ignored (portrait)");
+  artbuf_give(AB_PORTRAIT);
+  CHECK(artbuf_holder() == AB_NONE, "portrait give frees it");
   printf(g_fail ? "host_artbuf: %d FAILED\n" : "host_artbuf: all passed\n", g_fail);
   return g_fail != 0;
 }

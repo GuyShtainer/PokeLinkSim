@@ -12,7 +12,7 @@
  */
 #define ARTBUF_BYTES 8192
 
-typedef enum { AB_NONE = 0, AB_WALLPAPER, AB_TEAMPREFS, AB_ANIM } ArtOwner;
+typedef enum { AB_NONE = 0, AB_WALLPAPER, AB_TEAMPREFS, AB_ANIM, AB_PORTRAIT, AB_COUNT } ArtOwner;
 
 extern uint32_t artbuf_epoch;               /* +1 on every successful take */
 
