@@ -129,6 +129,17 @@ icons, PC wallpapers (all five games, pinned revisions), the glove cursor (Emera
 Without one you get text chips, a grass backdrop and an arrow. SELECT on the row clears it.
 The tool accepts only unmodified dumps of the supported cartridges, for the Art ROM and for fusing.
 
+### Fuse your own game (optional)
+You can build a copy of PokeLinkSim with your own Gen-3 game inside it, so screens draw faster and no Art ROM is needed on the card. Use a ROM you dumped yourself from a cartridge you own. PokeLinkSim does not include, download or link to any game data, and this project can't help you get a ROM.
+
+The fused file contains a complete copy of your game. Keep it on your own devices. Don't share or upload it anywhere, including in issues on this repository.
+
+- **On the Omega DE:** Settings -> Fuse ROM. It reads the plain `PokeLinkSim-artless.gba` you started, asks you to pick your game, and writes `PokeLinkSim.gba` in the same folder. Keep the `-artless` file too: it is the file that makes the fused one. The fused copy is written to a temporary file first and read back before it replaces anything.
+- **On a computer:** run it from the repository folder (the script needs `source/rom_known.c` beside `tools/`):
+  `python3 -I tools/fuse_rom.py PokeLinkSim-artless.gba YourGame.gba` writes `PokeLinkSim.gba` next to the input; `-o` picks another name. `python3 -I tools/fuse_rom.py --check FILE.gba` tells you whether a file is plain or fused and whether it is intact.
+- **The Omega's patch cache:** the Omega remembers a patch list for each game file in `/PATCH`, and reuses it for a new file with the same name, which can crash the next add-on boot. PokeLinkSim deletes only `/PATCH/PokeLinkSim.pat`, the Omega's cached patch for the file it just replaced. If you fuse on a computer, or ever booted an older `PokeLinkSim.gba` with add-ons, delete `/PATCH/PokeLinkSim.pat` on the card yourself before the next add-on boot. After a plain update of the artless tool, delete `/PATCH/PokeLinkSim-artless.pat` the same way.
+- **Copying to a fragmented card:** a big file copied onto a card that is badly fragmented can hang the loader. If the fused file will not start, delete it and copy it again (an empty or freshly formatted card is best), or fuse on the Omega itself, which refuses a card that is too fragmented and tells you so.
+
 ---
 
 ## Run it on the Omega DE
