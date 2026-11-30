@@ -11,6 +11,7 @@
 #include "gen3_mon.h"      /* PkMon, pk_decode_mon, pk_read_party_auto, pk_set_friendship, pk_evolve */
 #include "gen3_box.h"      /* G3_TOTAL_BOXES, G3_IN_BOX, pk_resolve (box->party tail) */
 #include <string.h>
+#include <assert.h>
 
 /* Item ids verified against the decomp item table:
  *   King's Rock 187, DeepSeaTooth 192, DeepSeaScale 193,
@@ -424,4 +425,12 @@ bool trade_receive_at(uint8_t* save, int slot, TradeGame g, const TradeLoc* loc,
   if (out_final_species) *out_final_species = final_species;
   if (out_evolved)       *out_evolved = evolved;
   return true;
+}
+
+bool trade_loc_eq(const TradeLoc* a, const TradeLoc* b) {
+  assert(a != NULL);
+  assert(b != NULL);
+  if (a->kind != b->kind) return false;
+  if (a->kind == TLOC_PARTY) return a->pslot == b->pslot;
+  return a->box == b->box && a->bslot == b->bslot;
 }

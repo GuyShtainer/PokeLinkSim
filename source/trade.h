@@ -71,6 +71,10 @@ typedef struct {
   uint8_t bslot;   /* PC box slot 0..29          (kind == TLOC_BOX)    */
 } TradeLoc;
 
+/* Canonical equality of two locs: a party loc compares kind + pslot only (box/bslot are
+ * don't-care); a box loc compares kind + box + bslot. Pure; pointers must be non-NULL. */
+bool trade_loc_eq(const TradeLoc* a, const TradeLoc* b);
+
 /* Like trade_sections_safe, but also covers the PC-storage section(s) a box trade
  * will rewrite. For a party loc it's exactly trade_sections_safe. */
 bool trade_sections_safe_loc(const uint8_t* save, int slot, const TradeLoc* loc);

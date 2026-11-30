@@ -1153,7 +1153,25 @@ static void test_fixtures(void) {
   else     printf("(no fixtures present; fixture tests skipped)\n");
 }
 
+static void test_trade_loc_eq(void) {
+  TradeLoc clean = { TLOC_PARTY, 2, 0, 0 };
+  TradeLoc junk  = { TLOC_PARTY, 2, 7, 19 };
+  TradeLoc other = { TLOC_PARTY, 3, 0, 0 };
+  assert(trade_loc_eq(&clean, &junk));      /* party: box/bslot are don't-care */
+  assert(!trade_loc_eq(&clean, &other));
+  TradeLoc b1 = { TLOC_BOX, 0, 4, 10 };
+  TradeLoc b2 = { TLOC_BOX, 9, 4, 10 };     /* pslot is don't-care for a box loc */
+  TradeLoc b3 = { TLOC_BOX, 0, 4, 11 };
+  TradeLoc b4 = { TLOC_BOX, 0, 5, 10 };
+  assert(trade_loc_eq(&b1, &b2));
+  assert(!trade_loc_eq(&b1, &b3));
+  assert(!trade_loc_eq(&b1, &b4));
+  assert(!trade_loc_eq(&clean, &b1));       /* kinds differ */
+  printf("trade_loc_eq ok\n");
+}
+
 int main(void) {
+  test_trade_loc_eq();
   /* --- struct layout --- */
   assert(sizeof(SecretBase) == 160);
 
