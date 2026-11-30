@@ -96,7 +96,7 @@ port live in `source/gen3_save.c` / `source/record_mix.c`. The bidirectional
 driver (`sf_mix_bidir`) and safe write pipeline are in `source/savefile.*`. All of
 it is covered by PC-runnable unit tests in `tests/host_test.c` (no emulator).
 
-> The compiled `PokeLinkSim.gba` is produced by building locally or with Docker
+> The compiled `PokeLinkSim-artless.gba` is produced by building locally or with Docker
 > (see below). The flashcart SD hardware is **not emulated** by mGBA/melonDS, so
 > anything touching the card must be tested on the real Omega DE. Keep a backup
 > of your microSD while developing.
@@ -110,7 +110,7 @@ Requires only Docker. The image ships devkitARM + libtonc.
 
 ```bash
 ./build.sh
-# -> PokeLinkSim.gba
+# -> PokeLinkSim-artless.gba
 ```
 
 ### Option B — local devkitPro
@@ -119,7 +119,7 @@ have devkitARM and libtonc, with `$DEVKITPRO` / `$DEVKITARM` set, then:
 
 ```bash
 make rebuild
-# -> PokeLinkSim.gba
+# -> PokeLinkSim-artless.gba
 ```
 
 ### Art: none shipped; read from your own ROM
@@ -132,8 +132,9 @@ Without one you get text chips, a grass backdrop and an arrow. SELECT on the row
 
 ## Run it on the Omega DE
 
-1. Copy `PokeLinkSim.gba` to your microSD and launch it from the EZ-Flash menu
+1. Copy `PokeLinkSim-artless.gba` to your microSD and launch it from the EZ-Flash menu
    (Clean Boot is fine).
+   Upgrading from v0.10.x or older: your old `PokeLinkSim.gba` is the same tool without fusing; delete it, or the fuser will not write its fused `PokeLinkSim.gba` next to it.
 2. The Gen 3 `.sav` files can be **anywhere on the card** — the app browses the
    whole SD (the Omega keeps saves in `/SAVER`).
 3. **Browser:** **UP/DOWN** move (hold to repeat), **LEFT/RIGHT** jump to the

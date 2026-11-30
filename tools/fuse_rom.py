@@ -3,7 +3,7 @@
 # adapted from PokeDNA tools/fuse_rom.py @ce6b63d4 (find_records verbatim L76-84)
 """fuse_rom.py: put your own Gen-3 game into a copy of PokeLinkSim.
 
-    python3 -I tools/fuse_rom.py PokeLinkSim.gba GAME.gba -o OUT.gba
+    python3 -I tools/fuse_rom.py PokeLinkSim-artless.gba GAME.gba -o OUT.gba
     python3 -I tools/fuse_rom.py --check FILE.gba
 
 The result is one .gba that is PokeLinkSim with your game appended after it, so the screens
@@ -46,6 +46,7 @@ DEFAULT_NAME = "PokeLinkSim.gba"
 
 # Exit codes = FcStatus in source/fuse_core.h.
 OK, E_IO, E_NOT_RETAIL, E_FUSED, E_BIG, E_APP, E_MAGIC, E_SIZE = range(8)
+E_OUT = 8                            # script-only (not an FcStatus): OUT exists and is not a fused PokeLinkSim
 
 # Same facts as source/rom_map.c (k_versions, k_retail_title); --tables-from checks the drift.
 VERSIONS = {("BPEE", 0): "EMERALD", ("AXVE", 0): "RUBY", ("AXVE", 1): "RUBY",
@@ -112,7 +113,7 @@ def app_crc(blob: bytes, rec: int) -> int:
 def check_title(blob: bytes) -> None:
     title = bytes(blob[0xA0:0xAC])
     if title.startswith(TURBO_TITLE):
-        raise FuseError(E_APP, "This is the 1-Tap launcher; it draws no ROM art. Use PokeLinkSim.gba.")
+        raise FuseError(E_APP, "This is the 1-Tap launcher; it draws no ROM art. Use PokeLinkSim-artless.gba.")
     if title != APP_TITLE:
         raise FuseError(E_APP, "The first file is not a PokeLinkSim build (title mismatch).")
 
@@ -209,9 +210,30 @@ def fuse(app_path: str, rom_path: str, out_path: str | None, force: bool) -> int
         raise FuseError(E_MAGIC, "The game file contains PokeLinkSim's record marker; it cannot be fused.")
     write_record(app, rec, rom_off, ROM_BYTES)
     image = bytes(app) + b"\xff" * (rom_off - app_len) + rom + b"\xff" * TAIL
+    guard_out(out)
     write_verified(out, partial, image, rec, rom_off, rom)
     report(out, image, rom_off)
     return OK
+
+
+def guard_out(out: str) -> None:
+    """An existing OUT is replaced only when it is itself a fused PokeLinkSim."""
+    if not os.path.lexists(out):
+        return
+    try:
+        if not os.path.isfile(out):
+            raise FuseError(E_OUT, "not a file")
+        blob = open(out, "rb").read()
+        rec = locate_record(blob, os.path.basename(out))
+        check_title(blob)
+        off, size, _app_len, _crc = read_record(blob, rec)
+        if not (off or size):
+            raise FuseError(E_OUT, "not fused")
+        check_only(out, quiet=True)
+    except (FuseError, OSError):
+        name = os.path.basename(out)
+        raise FuseError(E_OUT, f"{name} is already there and is not a fused copy (an older PokeLinkSim "
+                        "release?). Rename or move it, or pass -o.") from None
 
 
 def write_verified(out: str, partial: str, image: bytes, rec: int, rom_off: int, rom: bytes) -> None:
@@ -254,7 +276,7 @@ def report(out: str, image: bytes, rom_off: int) -> None:
 # --------------------------------------------------------------------------
 # check
 # --------------------------------------------------------------------------
-def check_only(path: str) -> int:
+def check_only(path: str, quiet: bool = False) -> int:
     if not os.path.isfile(path):
         raise FuseError(E_IO, f"file not found: {path}")
     blob = open(path, "rb").read()
@@ -265,7 +287,8 @@ def check_only(path: str) -> int:
     if off == 0 and size == 0:
         if app_len != len(blob) or crc != app_crc(blob, rec):
             raise FuseError(E_APP, "not fused, but the stamp does not match the file")
-        print("not fused, record found once, stamp ok")
+        if not quiet:
+            print("not fused, record found once, stamp ok")
         return OK
     if app_len < rec + REC_BYTES or app_len > off or crc != app_crc(blob[:app_len], rec):
         problems.append("stamp does not match the app part")
@@ -279,7 +302,8 @@ def check_only(path: str) -> int:
         problems.append("embedded game header is not a pinned retail one")
     if problems:
         raise FuseError(E_APP, "--check: " + "; ".join(problems))
-    print(f"fused, record found once, stamp ok, layout ok, tail pad ok ({len(blob):,} bytes)")
+    if not quiet:
+        print(f"fused, record found once, stamp ok, layout ok, tail pad ok ({len(blob):,} bytes)")
     return OK
 
 
@@ -294,7 +318,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = Parser(description="Put your own Gen-3 game into a copy of PokeLinkSim.",
                 epilog="The result contains your game. Keep it on your own devices; "
                        "never share or upload it.")
-    ap.add_argument("app", nargs="?", help="PokeLinkSim.gba (the plain build)")
+    ap.add_argument("app", nargs="?", help="PokeLinkSim-artless.gba (the plain build)")
     ap.add_argument("rom", nargs="?", help="a dump of a cartridge you own")
     ap.add_argument("-o", "--output", help=f"output file (default {DEFAULT_NAME} beside the input)")
     ap.add_argument("--check", metavar="FILE.GBA", help="verify a PokeLinkSim image or a fused one")
