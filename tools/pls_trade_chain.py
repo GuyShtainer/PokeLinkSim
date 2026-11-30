@@ -40,6 +40,7 @@ CARD_DIR = Path.home() / ".cache" / "pokelinksim-vsd"
 GAMES = ("Emerald", "Ruby", "Sapphire", "FireRed", "LeafGreen")
 CARDS = (("card", "card-evo", "card-rom", "card-noanim")
          + tuple(f"card-rom-{g}{sfx}" for g in GAMES for sfx in ("", "-noanim")))
+UNTILZ_RE = re.compile(r"^untilz:([A-Za-z_]\w*):(\d+)$")   # run until the u8 at SYM is 0 (pls-509: pose-phase align)
 UNTIL_RE = re.compile(r"^until:([A-Za-z_]\w*)>=(\w+):(\d+)$")
 DUMP_REGIONS = (("vram", 0x06000000, 0x18000), ("oam", 0x07000000, 0x400), ("pal", 0x05000000, 0x400))
 # Files the app may rewrite in any run (folder changes persist last_dir).
@@ -74,12 +75,17 @@ def spaced(steps: str, gap: int = 20, wscale: int = 1) -> str:
 # E1 (fuse F2): Menu > Trade > Emerald/FireRed picker, box 5 (the post-L8 C7 prefix: START,w30,A opens the box
 # grid, L,w20,L,w20,L,w30 lands on box 5), the box view dump, SELECT opens the summary, its dump. Run with
 # anim=0 cards (the pose beat and portrait are frame-driven). `%box` / `%sum` are the dumps compared.
-E1_STEPS = ("w240,DOWN,A,w120,DOWN,A,w30,DOWN,A,w30,START,w30,A,w120,L,w20,L,w20,L,w30,w60,@box,%box,"
+E1_STEPS = ("w240,DOWN,A,w120,DOWN,A,w30,DOWN,A,w30,START,w30,A,w120,L,w60,L,w60,L,w90,w60,untilz:s_pose:200,until:s_pose>=1:200,w4,@box,%box,"
             "SELECT,w120,w60,@sum,%sum")
 # Settings, Art ROM row (UP,UP from Style wraps About, Art ROM), then A for the info box.
 SETTINGS_STEPS = "w240,DOWN,DOWN,A,w60,UP,w20,UP,w60,@settings,A,w60,@settings_info"
 # The crossing (anim on): the BASELINE_STEPS prefix to APPROVE, spaced, then wait for t >= 128 and dump it.
-CROSS_STEPS = (spaced(BASELINE_STEPS.rsplit(",A,w40,@s6,w1000,@done", 1)[0], gap=40, wscale=2)
+# pls-509: each hover now fetches a portrait (SD ~15 frames, fused fewer), so the pose-beat phase at a pick differs
+# between SD and fused; align both runs on a fresh pose flip before each pick.
+ALIGN = "untilz:s_pose:200,until:s_pose>=1:200,w4"
+CROSS_PREFIX = (BASELINE_STEPS.rsplit(",A,w40,@s6,w1000,@done", 1)[0]
+                .replace("w30,A,A,w120", f"w30,{ALIGN},A,A,w120").replace("RIGHT,A,A,w60", f"RIGHT,{ALIGN},A,A,w60"))
+CROSS_STEPS = (spaced(CROSS_PREFIX, gap=100, wscale=2)
                + ",n:A,until:g_tanim_t>=128:4000,%cross,@cross")
 
 
@@ -104,6 +110,16 @@ def run_until(runner: Runner, sym: str, val: int, maxf: int) -> None:
         raise RunnerError(f"until: {sym} never reached {val} in {maxf} frames")
 
 
+def run_until0(runner: Runner, sym: str, maxf: int) -> None:
+    """Runs one frame at a time until the byte at `sym` is 0; RunnerError after maxf frames."""
+    for _ in range(maxf):
+        if runner.peek_u8(sym) == 0:
+            return
+        runner.run(1)
+    if runner.peek_u8(sym) != 0:
+        raise RunnerError(f"untilz: {sym} never reached 0 in {maxf} frames")
+
+
 def run_steps(runner: Runner, steps: str, out: Path) -> list[str]:
     """Runs `steps` on `runner`, writing shots under `out`; returns the trace lines."""
     out.mkdir(parents=True, exist_ok=True)
@@ -112,6 +128,7 @@ def run_steps(runner: Runner, steps: str, out: Path) -> list[str]:
         before_f, before_t = runner.frames, runner.counters["transactions"]
         hold = HOLD_RE.match(step)
         until = UNTIL_RE.match(step)
+        untilz = UNTILZ_RE.match(step)
         if step.startswith("@"):
             runner.shot(out / f"{step[1:]}.png")
         elif step.startswith("%"):
@@ -120,6 +137,8 @@ def run_steps(runner: Runner, steps: str, out: Path) -> list[str]:
             runner.core.set_keys(raw=KEY[step[2:]])
             runner.run(HOLD)
             runner.core.set_keys(raw=0)
+        elif untilz:
+            run_until0(runner, untilz.group(1), int(untilz.group(2)))
         elif until:
             run_until(runner, until.group(1), int(until.group(2), 0), int(until.group(3)))
         elif step == "!readfail":
