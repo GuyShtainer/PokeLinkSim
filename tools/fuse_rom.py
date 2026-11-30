@@ -132,15 +132,26 @@ def is_retail(hdr: bytes) -> bool:
 
 
 def load_known(c_path: str = KNOWN_C) -> dict[tuple[str, int], tuple[int, bytes]]:
-    """(code, rev) -> (crc32, sha1) parsed from source/rom_known.c, the one table (never a copy)."""
+    """(code, rev) -> (crc32, sha1) parsed from source/rom_known.c, the one table (never a copy).
+
+    Parses the table body only and cross-checks the row count against the row openers and the
+    provenance tags; a row the pattern cannot read raises FuseError(E_IO), never a silent drop."""
     text = open(c_path, encoding="utf-8").read()
-    rows = re.findall(r'\{\s*"(\w{4})",\s*(\d+),\s*0x([0-9A-Fa-f]{8})u,\s*\{([^}]*)\}', text)
+    start, end = text.find("k_known[] = {"), text.find("#define K_NKNOWN")
+    if start < 0 or end < start:
+        raise FuseError(E_IO, f"{c_path}: known-dump table not found")
+    body = text[start:end]
+    rows = re.findall(r'\{\s*"(\w{4})",\s*(\d+),\s*0x([0-9A-Fa-f]{8})[uU]?,\s*\{([^}]*)\}', body)
+    openers = len(re.findall(r'\{\s*"\w{4}"', body))
+    tags = len(re.findall(r'/\* (?:own dump|public reference) \*/', body))
     known = {}
     for code, rev, crc, sha in rows:
         digest = bytes(int(b, 16) for b in re.findall(r"0x([0-9A-Fa-f]{2})", sha))
         if len(digest) != 20:
             raise FuseError(E_IO, f"{c_path}: a row of the table has a bad SHA-1 length")
         known[(code, int(rev))] = (int(crc, 16), digest)
+    if not (len(rows) == openers == tags == len(known)):
+        raise FuseError(E_IO, f"{c_path}: the known-dump table did not parse row for row")
     return known
 
 

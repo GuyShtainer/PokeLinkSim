@@ -148,6 +148,9 @@ r=$(rc "${FR[@]}" --check "$APP"); [ "$r" = 0 ] && "${FR[@]}" --check "$APP" | g
 r=$(rc "${FR[@]}" --tables-from "$ROOT/source/rom_map.c"); [ "$r" = 0 ] && pass drift_guard_matches || fail drift_guard_matches "rc=$r"
 sed 's/{ "AXVE", 1,/{ "AXVE", 7,/' "$ROOT/source/rom_map.c" > "$S/rom_map_drift.c"
 r=$(rc "${FR[@]}" --tables-from "$S/rom_map_drift.c"); [ "$r" != 0 ] && pass drift_guard_catches_drift || fail drift_guard_catches_drift "rc=$r"
+mkdir "$S/kd"; cp "$ROOT/source/rom_map.c" "$S/kd/rom_map.c"
+sed '20s/, 0x/, /' "$ROOT/source/rom_known.c" > "$S/kd/rom_known.c"   # the first row's CRC literal no longer parses
+r=$(rc "${FR[@]}" --tables-from "$S/kd/rom_map.c"); [ "$r" != 0 ] && pass drift_known_row_dropped || fail drift_known_row_dropped "rc=$r"
 cd "$ROOT"
 if git check-ignore -q x.partial.gba && git check-ignore -q x.gba.tmp && git check-ignore -q a.vram \
    && git check-ignore -q a.oam && git check-ignore -q a.pal; then pass gitignore_covers_fuse_temp_files
