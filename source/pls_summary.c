@@ -86,6 +86,8 @@ static void fill_rect(int x, int y, int w, int h, u16 c) { m3_rect(x, y, x + w, 
 
 /* bordered progress bar: `fill` is the filled width in px (0..w). */
 static void prog(int x, int y, int w, int h, int fill, u16 col, u16 bg, u16 bd) {
+  assert(w > 0 && h > 0);
+  assert(x >= 0 && y >= 0 && x + w <= UI_SCR_W);
   fill_rect(x, y, w, h, bg);
   if (fill > w) fill = w;
   if (fill > 0) fill_rect(x, y, fill, h, col);
@@ -96,6 +98,8 @@ static u16 gender_col(uint8_t g) { return g == 0 ? RGB15(12, 18, 31) : g == 1 ? 
 static const char* gender_sym(uint8_t g) { return g == 0 ? "M" : g == 1 ? "F" : "-"; }
 
 static void draw_dots(int x, int y, int n, int active) {
+  assert(n >= 0 && n <= 16);
+  assert(x >= 0 && y >= 0);
   for (int i = 0; i < n; i++) {
     int cx = x + i * 7;
     if (i == active) fill_rect(cx, y, 5, 5, C_HDR);
@@ -104,6 +108,8 @@ static void draw_dots(int x, int y, int n, int active) {
 }
 
 static int text_wrap(int x, int y, int cols, u16 ink, const char* s) {
+  assert(s != NULL);
+  assert(cols > 0 && cols < 63);
   char line[64]; int li = 0;
   while (*s) {
     int wl = 0; const char* w = s;
@@ -146,11 +152,13 @@ static int region_of(uint16_t loc) {
   return -1;
 }
 static const char* region_name(int r) {
+  assert(r >= -1 && r <= 3);
   static const char* const RN[4] = { "Hoenn", "Kanto", "Sevii Isles", "Special" };
   return (r >= 0 && r < 4) ? RN[r] : "?";
 }
 
 static void summary_bg(void) {
+  assert(16 * 10 == UI_SCR_H);
   for (int b = 0; b < 16; b++)
     fill_rect(0, b * 10, UI_SCR_W, 10, RGB15(6 - b / 5, 11 - b / 3, 22 - b / 2));
 }
@@ -166,6 +174,7 @@ typedef enum { PM_ICON = 0,    /* the 32x32 icon (icon_fn or art_icon32)        
 
 /* gradient behind the portrait, row yy in 14..77 */
 static u16 portrait_bg(int yy) {
+  assert(yy >= 0 && yy < UI_SCR_H);
   int t = yy - 14; if (t > 63) t = 63; if (t < 0) t = 0;
   return RGB15(16 - t * 6 / 63, 22 - t * 6 / 63, 30 - t * 4 / 63);
 }
@@ -208,6 +217,7 @@ static void draw_left(const PkMon* p, PortraitMode pm) {
 }
 
 static void card_info(const PkMon* p) {
+  assert(p != NULL && p->species != 0);
   int x = 98, y = 28; char b[48];
   if (p->isEgg && !p->isBadEgg) {        /* an egg stores its hatch counter in friendship */
     siprintf(b, "~%u steps to hatch", (unsigned)(p->friendship * 256));
@@ -232,6 +242,7 @@ static void card_info(const PkMon* p) {
 }
 
 static void card_skills(const PkMon* p) {
+  assert(p != NULL && p->species != 0);
   int x = 98, y = 28; char b[48];
   ui_text(x, y, C_KEY, "Item"); ui_text(x + 60, y, C_VAL, p->heldItem ? pk_item_name(p->heldItem) : "none"); y += 9;
   ui_text(x, y, C_KEY, "Friend"); siprintf(b, "%u", (unsigned)p->friendship); ui_text(x + 60, y, C_VAL, b); y += 11;
@@ -258,6 +269,7 @@ static void card_skills(const PkMon* p) {
 }
 
 static void card_spread(const PkMon* p, bool ev) {
+  assert(p != NULL && p->species != 0);
   int x = 98, y = 28; char b[48];
   int total = 0, maxv = ev ? 255 : 31;
   for (int i = 0; i < 6; i++) {
@@ -277,6 +289,7 @@ static void card_spread(const PkMon* p, bool ev) {
 }
 
 static void card_moves(const PkMon* p, bool contest) {
+  assert(p != NULL && p->species != 0);
   int x = 98, y = 28; char b[48];
   int step = contest ? 20 : 24;
   for (int i = 0; i < 4; i++) {
@@ -299,6 +312,7 @@ static void card_moves(const PkMon* p, bool contest) {
 }
 
 static void card_origin(const PkMon* p) {
+  assert(p != NULL && p->species != 0);
   int x = 98, y = 28; char b[48];
   ui_text(x, y, C_KEY, "Ball"); ui_ptext_fit(x + 60, y, INFO_W - 60, C_VAL, pk_item_name(p->pokeball)); y += 10;
   ui_text(x, y, C_KEY, "Met Lv"); siprintf(b, "%u", (unsigned)p->metLevel); ui_text(x + 60, y, C_VAL, b);
@@ -315,6 +329,7 @@ static void card_origin(const PkMon* p) {
 }
 
 static void card_condition(const PkMon* p) {
+  assert(p != NULL && p->species != 0);
   static const char* const CTL[6] = { "Cool", "Beauty", "Cute", "Smart", "Tough", "Sheen" };
   int x = 98, y = 28; char b[16];
   for (int i = 0; i < 6; i++) {
@@ -333,6 +348,7 @@ static void card_ribbons(const PkMon* p) {
   static const char* const CTL[5] = { "Cool", "Beauty", "Cute", "Smart", "Tough" };
   static const char* const RN[5]  = { "None", "Normal", "Super", "Hyper", "Master" };
   assert(GC_CATEGORY_COUNT == 5);
+  assert(p != NULL && p->species != 0);
   int x = 98, y = 28;
   for (int i = 0; i < 5; i++) {
     int v = gc_ribbon_get(p->ribbons, i);
@@ -354,6 +370,7 @@ static const char* CARD_TITLE[NCARDS] = {
 typedef struct { int idx, count; bool multi; } NavPos;
 
 static void render_card(const PkMon* p, int card, PortraitMode pm, const NavPos* np) {
+  assert(p != NULL && np != NULL);
   assert(card >= 0 && card < NCARDS);
   summary_bg();
   if (np->multi) { char nb[24]; siprintf(nb, "VIEW %d/%d", np->idx + 1, np->count); ui_text(4, 2, UI_DIM, nb); }
