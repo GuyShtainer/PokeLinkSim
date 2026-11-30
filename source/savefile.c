@@ -794,3 +794,58 @@ SfStatus sf_trade_multi(const char* pathA, const TradeLoc locsA[],
   log_line("trade multi: COMMIT OK - both saves updated (%d pairs)", n);
   return SF_OK;
 }
+
+/* ---- folder canonicalisation (host-tested; main.c restores the last folder through it) ---- */
+static int sf_ci_eq(const char* a, const char* b) {
+  for (; *a && *b; a++, b++) {
+    int x = (unsigned char)*a, y = (unsigned char)*b;
+    if (x >= 'A' && x <= 'Z') x += 32;
+    if (y >= 'A' && y <= 'Z') y += 32;
+    if (x != y) return 0;
+  }
+  return *a == *b;
+}
+
+/* Finds the directory entry of `parent` named `comp` (long name or 8.3 alias, ASCII case-fold) and
+ * copies its STORED long name to `stored`. f_stat cannot be trusted for this on FAT: it echoes the
+ * search spelling when the entry has an LFN. */
+__attribute__((noinline)) static bool sf_find_dir_entry(const char* parent, const char* comp,
+                                                        char* stored, unsigned storedsz) {
+  DIR d; FILINFO fi; bool hit = false;
+  assert(parent && comp && stored && storedsz > 1);
+  if (f_opendir(&d, parent) != FR_OK) return false;
+  while (f_readdir(&d, &fi) == FR_OK && fi.fname[0]) {
+    if (!(fi.fattrib & AM_DIR)) continue;
+    if (sf_ci_eq(fi.fname, comp) || (fi.altname[0] && sf_ci_eq(fi.altname, comp))) { hit = true; break; }
+  }
+  f_closedir(&d);
+  if (!hit || strlen(fi.fname) >= storedsz) return false;
+  strcpy(stored, fi.fname);
+  return true;
+}
+
+/* Rebuilds `in` from the card's own stored names so "/saves/.", "/saves." or "/POKEMO~1" can never
+ * alias one folder under two spellings. false for ".", "..", backslashes, trailing dot/space parts,
+ * missing or non-folder parts, names whose case differs beyond ASCII, or an overlong result. */
+bool sf_canon_dir(const char* in, char* out, unsigned outsz) {
+  char comp[256], stored[256];
+  unsigned ol = 1;
+  assert(in && out && outsz > 2);
+  out[0] = '/'; out[1] = 0;
+  for (const char* p = in; *p; ) {
+    while (*p == '/') p++;
+    if (!*p) break;
+    unsigned n = 0;
+    while (p[n] && p[n] != '/') n++;
+    if (n >= sizeof comp) return false;
+    memcpy(comp, p, n); comp[n] = 0; p += n;
+    if (!strcmp(comp, ".") || !strcmp(comp, "..") || strchr(comp, '\\') ||
+        comp[n - 1] == '.' || comp[n - 1] == ' ') return false;
+    if (!sf_find_dir_entry(out, comp, stored, sizeof stored)) return false;
+    unsigned sl = (unsigned)strlen(stored);
+    if (ol + (ol > 1 ? 1u : 0u) + sl + 1 > outsz) return false;
+    if (ol > 1) out[ol++] = '/';
+    memcpy(out + ol, stored, sl + 1); ol += sl;
+  }
+  return true;
+}

@@ -28,6 +28,9 @@ typedef enum {
 
 const char* sf_status_str(SfStatus s);
 
+/* Canonical (stored-name) spelling of a folder path; false when it is not a plain existing folder. */
+bool sf_canon_dir(const char* in, char* out, unsigned outsz);
+
 #ifdef TP_HOST
 /* Host-only counter: how many times sf_read_full ran (read-budget tests). */
 extern uint32_t g_sf_read_full_calls;

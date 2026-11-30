@@ -3,13 +3,13 @@
 # chunk loop on stdio). One "CASE <name> PASS|FAIL: <why>" line per case, then "CASES p/t",
 # then "ROMS n/5" as the LAST line. Exit 1 on any FAIL; under PLS_FUSE_REQUIRE=1 also unless n == 5.
 # Env: FUSE_SCRATCH (scratch dir, never the repo), FUSE_BIN_DIR (holds fuse_host),
-#      PLS_APP (default <repo>/PokeLinkSim.gba), PLS_TURBO (default beside PLS_APP),
+#      PLS_APP (default <repo>/PokeLinkSim-artless.gba), PLS_TURBO (default beside PLS_APP),
 #      PLS_ROM_DIR (the user's own ROMs). No ROM byte, size, CRC or hash is written here.
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 S="${FUSE_SCRATCH:?FUSE_SCRATCH not set}/equiv.$$"
 BIN="${FUSE_BIN_DIR:?FUSE_BIN_DIR not set}"
-APP="${PLS_APP:-$ROOT/PokeLinkSim.gba}"
+APP="${PLS_APP:-$ROOT/PokeLinkSim-artless.gba}"
 TURBO="${PLS_TURBO:-$(dirname "$APP")/PokeLinkSim-Turbo.gba}"
 RD="${PLS_ROM_DIR:-}"
 REQ="${PLS_FUSE_REQUIRE:-0}"
@@ -90,6 +90,23 @@ if [ -n "$FIRST" ]; then
   if [ "$r" = 1 ] && cmp -s "$S/d1/PokeLinkSim.gba" "$APP"; then pass explicit_out_is_input_refused; else fail explicit_out_is_input_refused "rc=$r or input changed"; fi
   r=$(rc "${FR[@]}" "$S/d2/app.gba" "$FIRST")
   if [ "$r" = 0 ] && cmp -s "$S/d2/PokeLinkSim.gba" "$CLEAN"; then pass default_out_is_PokeLinkSim_gba; else fail default_out_is_PokeLinkSim_gba "rc=$r or output differs"; fi
+  # rev 4 (lane R): an existing OUT is replaced only when it is itself a fused PokeLinkSim
+  mkdir -p "$S/og"; cp "$APP" "$S/og/PokeLinkSim.gba"
+  r=$(rc "${FR[@]}" "$APP" "$FIRST" -o "$S/og/PokeLinkSim.gba")
+  if [ "$r" = 8 ] && cmp -s "$S/og/PokeLinkSim.gba" "$APP"; then pass out_artless_kept; else fail out_artless_kept "rc=$r or OUT changed"; fi
+  head -c 1024 "$APP" > "$S/og/foreign.gba"; cp "$S/og/foreign.gba" "$S/og/foreign.ref"
+  r=$(rc "${FR[@]}" "$APP" "$FIRST" -o "$S/og/foreign.gba")
+  if [ "$r" = 8 ] && cmp -s "$S/og/foreign.gba" "$S/og/foreign.ref"; then pass out_foreign_kept; else fail out_foreign_kept "rc=$r or OUT changed"; fi
+  cp "$CLEAN" "$S/og/fusedold.gba"; printf 'Z' >> "$S/og/fusedold.gba"
+  r=$(rc "${FR[@]}" "$APP" "$FIRST" -o "$S/og/fusedold.gba")
+  if [ "$r" = 8 ]; then pass out_damaged_fused_kept; else fail out_damaged_fused_kept "rc=$r"; fi
+  cp "$CLEAN" "$S/og/fused.gba"
+  r=$(rc "${FR[@]}" "$APP" "$FIRST" -o "$S/og/fused.gba")
+  if [ "$r" = 0 ] && cmp -s "$S/og/fused.gba" "$CLEAN"; then pass out_fused_replaced; else fail out_fused_replaced "rc=$r or output differs"; fi
+  mkdir -p "$S/db"; cp "$APP" "$S/db/PokeLinkSim-artless.gba"
+  r=$(rc "${FR[@]}" "$S/db/PokeLinkSim-artless.gba" "$FIRST")
+  if [ "$r" = 0 ] && cmp -s "$S/db/PokeLinkSim.gba" "$CLEAN"; then pass default_out_beside_input; else fail default_out_beside_input "rc=$r or output differs"; fi
+  rm -rf "$S/og" "$S/db"
   # m1: an input named *.partial.gba must not be eaten by the temp name of -o X.gba
   mkdir -p "$S/pp"; cp "$APP" "$S/pp/p.partial.gba"; cp "$FIRST" "$S/pp/r.partial.gba"
   r=$(rc "${FR[@]}" "$S/pp/p.partial.gba" "$FIRST" -o "$S/pp/p.gba")

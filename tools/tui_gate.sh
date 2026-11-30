@@ -105,7 +105,7 @@ ewram_gate() { # ewram_gate ELF
   arm-none-eabi-size "$1" | tail -1
   [ "$free" -ge 1024 ] || { echo "EWRAM free $free < 1024"; return 1; }
 }
-step "EWRAM free >= 1024 (stock)";  ewram_gate PokeLinkSim.elf
+step "EWRAM free >= 1024 (stock)";  ewram_gate PokeLinkSim-artless.elf
 step "EWRAM free >= 1024 (turbo)";  ewram_gate PokeLinkSim-Turbo.elf
 
 # 5. port check
@@ -125,6 +125,14 @@ if grep -q '^static SfStatus trade_core_call(' source/main.c; then
   awk '/^static SfStatus trade_core_call\(/{f=1} /sf_trade_multi\(|sf_trade\(/{a++; if(f)o++} f&&/^}/{f=0} END{exit !(a>=1&&a==o)}' source/main.c
 else echo "skip: trade_core_call not in main.c yet"; fi
 
+step "gate 2: load_path callers are exactly the known set (stale-g_save closure)"
+if grep -q '^static bool tf_ensure_side(' source/main.c; then
+  got="$(awk '/^[A-Za-z_].*\) \{$/{fn=$0; sub(/\(.*/,"",fn); n=split(fn,w," "); fn=w[n]; sub(/^\*/,"",fn)} /load_path\(/{print fn}' source/main.c | sort | tr '\n' ' ')"
+  want="backup_rolling browse_scan_kind ensure_loaded load_path setup_save tf_ensure_side "
+  echo "load_path callers: $got"
+  [ "$got" = "$want" ] || { echo "unexpected load_path caller set (want: $want)"; false; }
+else echo "skip: tf_ensure_side not in main.c yet"; fi
+
 # 7. cards + the baseline chain
 step "cards"
 for c in card card-evo card-rom; do
@@ -137,6 +145,7 @@ step "baseline FireRed.sav == golden-sf/n1_B.sav (byte-exact)"
 cmp "/tmp/gate-tui-$LANE-baseline/saves_FireRed.sav.post.sav" "$HOME/.cache/pokelinksim-vsd/golden-sf/n1_B.sav"
 step "baseline Emerald.sav == golden-card/n1_A.sav (byte-exact, the A side)"
 [ -f "$HOME/.cache/pokelinksim-vsd/golden-card/n1_A.sav" ] || sh tools/mk_golden_card.sh >/dev/null
+echo "919579654d379c1a0888c380179e09ba8789905d82fabe024938e447e9f59366  $HOME/.cache/pokelinksim-vsd/golden-card/n1_A.sav" | shasum -a 256 -c -
 cmp "/tmp/gate-tui-$LANE-baseline/saves_Emerald.sav.post.sav" "$HOME/.cache/pokelinksim-vsd/golden-card/n1_A.sav"
 
 # 8. stack (rebuilds build/ and build_turbo/ with the call-graph flags; no -j: *.su races)
@@ -153,7 +162,7 @@ stack() { # stack ELF BUILD_DIR MAKE_TARGET
   [ $((worst + 2048)) -le "$gap" ]
 }
 if [ "$STACK" = 1 ]; then
-  stack PokeLinkSim.elf build rebuild
+  stack PokeLinkSim-artless.elf build rebuild
   stack PokeLinkSim-Turbo.elf build_turbo turbo-rebuild
 fi
 STEP="done"

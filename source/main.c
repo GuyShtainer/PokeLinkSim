@@ -230,31 +230,6 @@ static bool dir_exists(const char* path) {
   return true;
 }
 
-/* Rebuild a restored folder from the card's own stored names (case/alias canonical), so a
- * settings.ini spelling like "/saves/." or "/saves." can never alias one file under two paths.
- * Rejects ".", "..", backslashes, trailing dot/space parts. Kept off main's frame. */
-__attribute__((noinline)) static bool canon_dir(const char* in, char* out) {
-  char comp[BR_NAME], probe[PATH_MAX];
-  FILINFO fi;
-  assert(in && out);
-  strcpy(out, "/");
-  for (const char* p = in; *p; ) {
-    while (*p == '/') p++;
-    if (!*p) break;
-    int n = 0;
-    while (p[n] && p[n] != '/') n++;
-    if (n >= BR_NAME) return false;
-    memcpy(comp, p, (size_t)n); comp[n] = 0; p += n;
-    if (!strcmp(comp, ".") || !strcmp(comp, "..") || strchr(comp, '\\') ||
-        comp[n - 1] == '.' || comp[n - 1] == ' ') return false;
-    if (!path_join(out, comp, probe) || f_stat(probe, &fi) != FR_OK || !(fi.fattrib & AM_DIR)) return false;
-    if (!path_join(out, fi.fname, probe)) return false;      /* the stored name */
-    strcpy(out, probe);
-  }
-  return true;
-}
-
-
 /* Remember the current folder so the next launch reopens it (saves usually live
  * in the same place). Best-effort: a failed write just isn't remembered. */
 static void persist_cwd(void) {
@@ -262,8 +237,15 @@ static void persist_cwd(void) {
   config_save(CONFIG_PATH);
 }
 
+/* Which trade side's file is resident in g_save: 0 = GAME 1, 1 = GAME 2, -1 = unknown. Every
+ * writer of g_save (load_path and the sf_trade work buffer) clears it, so it can never name a
+ * file that is not there. g_loaded_slot is that save's active slot (valid while the side is). */
+static int g_loaded_side = -1;
+static int g_loaded_slot = 0;
+
 static u32 load_path(const char* path) {
   FIL f;
+  g_loaded_side = -1;                                  /* g_save is about to change owner */
   if (f_open(&f, path, FA_READ) != FR_OK) { log_line("open %s failed", path); return 0; }
   UINT br = 0;
   FRESULT fr = f_read(&f, g_save, sizeof(g_save), &br);
@@ -1490,11 +1472,14 @@ static void ptext_fit_mid(int x, int y, int w, u16 ink, const char* s) {
   int n = (int)strlen(s), keep = n < 10 ? n : 10;
   assert(s && w > 0);
   if (ui_ptext_w(s) <= w || n >= BR_NAME) { ui_ptext_fit(x, y, w, ink, s); return; }
-  for (int h = n - keep; h >= 0; h--) {          /* bounded by n */
-    memcpy(b, s, (size_t)h); b[h] = '~'; strcpy(b + h + 1, s + n - keep);
+  int t = n - keep;                              /* tail start: never inside a UTF-8 sequence */
+  while (t < n && ((unsigned char)s[t] & 0xC0) == 0x80) t++;
+  for (int h = t; h >= 0; h--) {                 /* bounded by n */
+    if (h > 0 && h < n && ((unsigned char)s[h] & 0xC0) == 0x80) continue;   /* head cut on a lead byte */
+    memcpy(b, s, (size_t)h); b[h] = '~'; strcpy(b + h + 1, s + t);
     if (ui_ptext_w(b) <= w) { ui_ptext(x, y, ink, b); return; }
   }
-  ui_ptext_fit(x, y, w, ink, s + n - keep);
+  ui_ptext_fit(x, y, w, ink, s + t);
 }
 
 /* Monospace twin for the list: `cols` columns, the last 6 kept ("Pokemon ~ 1.sav"). */
@@ -1502,8 +1487,10 @@ static void trunc_mid(char* out, const char* in, int cols) {
   int n = (int)strlen(in), tail = 6;
   assert(out && cols > tail + 1);
   if (n <= cols) { strcpy(out, in); return; }
-  int h = cols - tail - 1;
-  memcpy(out, in, (size_t)h); out[h] = '~'; strcpy(out + h + 1, in + n - tail);
+  int h = cols - tail - 1, t = n - tail;
+  while (h > 0 && ((unsigned char)in[h] & 0xC0) == 0x80) h--;     /* cut points on lead bytes */
+  while (t < n && ((unsigned char)in[t] & 0xC0) == 0x80) t++;
+  memcpy(out, in, (size_t)h); out[h] = '~'; strcpy(out + h + 1, in + t);
 }
 
 /* One game box (side = 0 at LP_X, 1 at RP_X). e == NULL: the empty slot. */
@@ -1676,11 +1663,12 @@ static void s1_move(S1State* st, u16 mv, u16 hit) {
   st->head_dirty = true;
 }
 
-/* S1: choose both games. Fills pathA/eA and pathB/eB (by value); false = the user left. */
-static bool trade_choose_games(char* pathA, BrEntry* eA, char* pathB, BrEntry* eB) {
+/* S1: choose both games. Fills pathA/eA and pathB/eB (by value); false = the user left. `keep`:
+ * both slots start filled with what the caller passes in (S2's "back", games kept). */
+static bool trade_choose_games(char* pathA, BrEntry* eA, char* pathB, BrEntry* eB, bool keep) {
   assert(pathA && pathB && eA && eB);
   if (browse_scan() < 0) halt_msg("Cannot read SD");
-  S1State st = { 0, 0, { false, false }, true, true, true, true, NULL };
+  S1State st = { 0, 0, { keep, keep }, true, true, true, true, NULL };
   ui_clear();
   s_s1_dirty[0] = s_s1_dirty[1] = true;
   while (1) {
@@ -1764,22 +1752,46 @@ static void tp_fail(const char* what, const char* path) {
   wait_keys(KEY_B);
 }
 
-/* Load one side's save: parse, party decode (eggs shown but flagged), wallpapers and the
- * PC's current box. False (message shown) when the save cannot be read or is unknown. */
-static bool tp_load_side(TpCtx* c, int side, const char* path, const BrEntry* e, int required,
-                         const uint16_t* prevSp, int prevN) {
-  assert(c && path && e);
-  assert(side == 0 || side == 1);
-  u32 sz = load_path(path);
+/* The trade flow's two games (by value, set by S1) and the "last pick per side" memory S3 opens on. */
+typedef struct {
+  char     path[2][PATH_MAX];
+  BrEntry  e[2];
+  TradeLoc last[2];
+  bool     have_last[2];
+} TfCtx;
+static TfCtx     EWRAM_BSS g_tf;
+static TradeList EWRAM_BSS g_tlist;
+
+/* Make side `side`'s save the one resident in g_save/g_sb1 (a 128 KB read only when another file
+ * is there). g_loaded_side is set only after the read, the parse and the SaveBlock1 rebuild all
+ * succeed; any failure leaves it -1. */
+static bool tf_ensure_side(int side) {
   Gen3SaveInfo info;
-  if (!sz || !gen3_parse_into(g_save, sz, &info, g_sb1) || !info.sb1_ok) { tp_fail("Cannot read save", path); return false; }
-  c->slot = info.slot;
-  gen3_read_saveblock1(g_save, c->slot, g_sb1);
+  assert(side == 0 || side == 1);
+  if (g_loaded_side == side) return true;
+  u32 sz = load_path(g_tf.path[side]);                 /* clears g_loaded_side */
+  if (!sz || !gen3_parse_into(g_save, sz, &info, g_sb1) || !info.sb1_ok) return false;
+  if (gen3_read_saveblock1(g_save, info.slot, g_sb1) != G3_SAVEBLOCK1_BYTES) return false;
+  g_loaded_slot = info.slot;
+  g_loaded_side = side;
+  return true;
+}
+
+/* Load one side's save for the single-pick picker: party decode (eggs shown but flagged),
+ * wallpapers and the PC box it opens on. False (message shown) when the save cannot be read or
+ * is unknown. `edit_loc` = the row being changed (NULL when adding). */
+static bool tp_load_side(TpCtx* c, int side, const TradeLoc* edit_loc) {
+  assert(c && (side == 0 || side == 1));
+  if (!tf_ensure_side(side)) { tp_fail("Cannot read save", g_tf.path[side]); return false; }
+  c->slot = g_loaded_slot;
   TradeLayout L;
-  if (!trade_layout(trade_detect_game(g_save, c->slot, g_sb1), &L)) { tp_fail("Unknown game", path); return false; }
+  if (!trade_layout(trade_detect_game(g_save, c->slot, g_sb1), &L)) { tp_fail("Unknown game", g_tf.path[side]); return false; }
   uint8_t cb = 0;
   if (!pc_read_range(g_save, c->slot, 0u, 1u, &cb) || cb >= G3_TOTAL_BOXES) cb = 0;
-  tpick_init(&c->st, side, required, prevSp, prevN, cb);
+  TradeLoc taken[TL_MAX]; uint8_t no[TL_MAX];
+  int nt = tl_locs(&g_tlist, side, taken);
+  for (int i = 0; i < nt; i++) no[i] = (uint8_t)(i + 1);
+  tpick_init_single(&c->st, side, taken, no, nt, edit_loc, g_tf.have_last[side] ? &g_tf.last[side] : NULL, cb);
   for (int i = 0; i < 6; i++) {
     bool ok = pk_decode_mon(g_sb1 + L.party_off + i * 100, true, &g_party[i]) && g_party[i].species;
     if (!ok) g_party[i].species = 0;
@@ -1787,8 +1799,10 @@ static bool tp_load_side(TpCtx* c, int side, const char* path, const BrEntry* e,
     if (ok && (g_party[i].isEgg || g_party[i].isBadEgg)) c->st.party_egg_mask |= (uint8_t)(1u << i);
   }
   read_box_wallpapers(c->slot, c->wp);
-  siprintf(c->owner, "PICK %d %.12s", side + 1, e->trainer);
-  c->party_open = c->obj_off = false;
+  int pairno = edit_loc ? tl_find(&g_tlist, side, edit_loc) + 1 : (int)g_tlist.n + 1;
+  siprintf(c->owner, "P%d GAME %d", pairno, side + 1);
+  c->party_open = (c->st.focus == TF_PARTY);          /* a party start loc opens the panel */
+  c->obj_off = false;
   c->party_drawn = false; c->psel_drawn = -1;
   return true;
 }
@@ -1950,10 +1964,26 @@ static void tp_render(TpCtx* c, uint16_t dirty) {
   tp_cursor(c);
 }
 
+/* S4 from S3: the summary walks the cells of the view on screen (30 box cells, or the 6 party
+ * slots). `last` is the mon on screen: get() records it only for a real mon, so a probe that
+ * finds nothing (Down at the last mon) cannot move it, and the icon callback never needs the index. */
+typedef struct { bool party; int last; } S3Sum;
+
+static const PkMon* s3_sum_get(int i, void* vctx) {
+  S3Sum* s = (S3Sum*)vctx;
+  const PkMon* m;
+  assert(s);
+  if (i < 0 || i >= (s->party ? 6 : G3_IN_BOX)) return NULL;
+  m = s->party ? &g_party[i] : &g_boxmons[i];
+  if (m->species) s->last = i;
+  return m;
+}
+
 /* The summary screen's icon: the mon's OBJ-VRAM tiles (an egg's holds the ROM Egg icon), or the
  * "(no art)" note when there is none. */
 static void tp_icon_cb(int x, int y, void* ctx) {
-  int slot = *(const int*)ctx;
+  const S3Sum* s = (const S3Sum*)ctx;
+  int slot = s->party ? boxoam_strip_cell(s->last) : s->last;
   if (boxoam_slot_has_icon(slot)) boxoam_cell_blit(slot, x, y, 0, 0, UI_SCR_W, UI_SCR_H, false);
   else ui_ptext(46 - ui_ptext_w("(no art)") / 2, 42, UI_DIM, "(no art)");   /* centred in the 12..79 portrait box */
 }
@@ -1963,10 +1993,9 @@ static void tp_summary(const TpCtx* c) {
   assert(c->st.cur < G3_IN_BOX);
   TradeLoc q;
   if (!tpick_cur_loc(&c->st, &q)) return;
-  const PkMon* m = (q.kind == TLOC_PARTY) ? &g_party[q.pslot] : &g_boxmons[q.bslot];
-  int slot = (q.kind == TLOC_PARTY) ? boxoam_strip_cell(q.pslot) : (int)q.bslot;
+  S3Sum s = { q.kind == TLOC_PARTY, q.kind == TLOC_PARTY ? q.pslot : q.bslot };
   boxoam_suspend();
-  pls_inspect_icon(m, tp_icon_cb, &slot);
+  pls_inspect_nav(s3_sum_get, &s, s.last, s.party ? 6 : G3_IN_BOX, tp_icon_cb, &s);
   boxoam_resume();
 }
 
@@ -1986,15 +2015,14 @@ static uint16_t tp_dispatch(TpCtx* c, TpAct act, int* done) {
   return 0;
 }
 
-/* One save's ordered multi-pick over the PC boxes + party panel (see tpick_core.h for the
- * keys). side 0 = first game (>=1, free length); side 1 = second game (must equal `required`;
- * the left panel shows the pairing). Fills locs, sp and pcount; false = backed out. */
-static bool trade_pick_list(int side, const char* path, const BrEntry* e,
-                            TradeLoc locs[], uint16_t sp[], int* pcount, int required,
-                            const uint16_t* prevSp, int prevN) {
+/* S3: pick ONE mon for one side of one pair over the PC boxes + party panel (single mode, see
+ * tpick_core.h). `edit_loc` = the row's current mon when changing a pair, else NULL. Fills the
+ * loc, species and level; false = backed out (nothing changed). Every grid key is served from RAM. */
+static bool trade_pick_one(int side, const TradeLoc* edit_loc, TradeLoc* out_loc, uint16_t* out_sp,
+                           uint8_t* out_lv) {
   TpCtx c;
-  *pcount = 0;
-  if (!tp_load_side(&c, side, path, e, required, prevSp, prevN)) return false;
+  assert(out_loc && out_sp && out_lv);
+  if (!tp_load_side(&c, side, edit_loc)) return false;
   boxoam_enter();
   tp_load_box(&c);
   int done = 0, tick = 0, frame = 0, bob = 0;
@@ -2012,10 +2040,237 @@ static bool trade_pick_list(int side, const char* path, const BrEntry* e,
     if (dirty) { tp_render(&c, dirty); if (act == TA_LOAD_BOX) { frame = 0; tick = 0; } }
   }
   boxoam_exit();
-  if (done != 1) return false;
-  *pcount = c.st.n;
-  for (int i = 0; i < c.st.n; i++) { locs[i] = c.st.locs[i]; sp[i] = c.st.sp[i]; }
+  if (done != 1 || c.st.n != 1) return false;
+  *out_loc = c.st.locs[0];
+  *out_sp = c.st.sp[0];
+  *out_lv = (out_loc->kind == TLOC_PARTY) ? g_party[out_loc->pslot].level : g_boxmons[out_loc->bslot].level;
   return true;
+}
+
+/* ---- S2: the trade list (builder hub) ---------------------------------------
+ * Up to 6 pairs in g_tlist; every key is served from RAM (the rows hold species + level), the
+ * pickers (S3) and the summary (S4) reload one save only when the side changes. START runs the
+ * dry-run through trade_core_call; a failure stays here with the status on the footer line. */
+#define TB_ROW_Y0  14
+#define TB_ROW_H   14
+#define TB_PLATE_Y 120
+#define TB_GO      1
+#define TB_BACK    0
+
+static TradeResult s_tr[TL_MAX];                     /* the dry-run's result, read by the confirm */
+
+/* The ONE place a g_save-as-work-buffer trade call is made (the awk gate in tui_gate.sh checks
+ * it): sf_trade_multi leaves the spliced image of GAME 2 in g_save, so the owner is cleared. */
+static SfStatus trade_core_call(bool commit, TradeResult* tr) {
+  TradeLoc la[TL_MAX], lb[TL_MAX];
+  int n = tl_locs(&g_tlist, 0, la);
+  int nb = tl_locs(&g_tlist, 1, lb);
+  assert(tr && n <= TL_MAX);
+  if (n < 1 || n != nb) return SF_ERR_LAYOUT;            /* an empty or lopsided list never reaches a save */
+  SfStatus st = sf_trade_multi(g_tf.path[0], la, g_tf.path[1], lb, n, commit, config_get_make_backups(), g_save, tr);
+  g_loaded_side = -1;
+  return st;
+}
+
+/* The footer text for a failed trade call (SF_ERR_SAME: the same file under two spellings). */
+static const char* trade_status_text(SfStatus st) {
+  return st == SF_ERR_SAME ? "Both games are one save file" : sf_status_str(st);
+}
+
+/* A mon's 16 px icon with a ROM, else a 3-letter tag. */
+static void tb_mon(int x, int y, uint16_t sp) {
+  if (art_icon16(x, y - 1, sp, false, AD_NORMAL)) return;
+  char t[4]; const char* n = gen3_species_name(sp);
+  int i = 0; for (; i < 3 && n[i]; i++) t[i] = n[i];
+  t[i] = 0;
+  ui_ptext(x, y + 3, UI_DIM, t);
+}
+
+static void tb_marker(int row, bool on) {
+  int y = TB_ROW_Y0 + row * TB_ROW_H;
+  assert(row >= 0 && row <= TL_MAX);
+  ui_fill_rect(0, y, 8, TB_ROW_H, UI_BG);
+  if (on) ui_text(0, y + 3, UI_TITLE, ">");
+}
+
+static void tb_side(int x, int y, uint16_t sp, uint8_t lv) {
+  char b[24];
+  tb_mon(x, y, sp);
+  siprintf(b, "%s L%d", gen3_species_name(sp), (int)lv);
+  ui_ptext_fit(x + 22, y + 3, 76, UI_TEXT, b);
+}
+
+/* Header, rows, "+ ADD PAIR" and the two game plates (the only part that draws icons). */
+static void tb_render_list(int cur) {
+  char b[40];
+  assert(cur >= 0 && cur <= TL_MAX);
+  ui_clear();
+  siprintf(b, "TRADE LIST %d/%d", (int)g_tlist.n, TL_MAX);
+  ui_ptext(2, 3, UI_TITLE, b);
+  siprintf(b, "%s <-> %s", tl_game_label(g_tf.e[0].tgame, g_tf.e[0].name), tl_game_label(g_tf.e[1].tgame, g_tf.e[1].name));
+  ui_ptext_fit(90, 3, 148, UI_OK, b);
+  for (int i = 0; i < g_tlist.n; i++) {
+    int y = TB_ROW_Y0 + i * TB_ROW_H;
+    siprintf(b, "%d", i + 1);
+    ui_ptext(9, y + 3, UI_DIM, b);
+    tb_side(18, y, g_tlist.p[i].sp[0], g_tlist.p[i].lv[0]);
+    ui_ptext(118, y + 3, UI_DIM, "<>");
+    tb_side(134, y, g_tlist.p[i].sp[1], g_tlist.p[i].lv[1]);
+  }
+  if (g_tlist.n < TL_MAX) ui_ptext(18, TB_ROW_Y0 + g_tlist.n * TB_ROW_H + 3, UI_OK, "+ ADD PAIR");
+  for (int sd = 0; sd < 2; sd++) {
+    const BrEntry* e = &g_tf.e[sd];
+    siprintf(b, "%.8s %s %d", e->trainer, tl_game_label(e->tgame, e->name), (int)g_tlist.n);
+    ui_panel(sd ? 122 : 2, TB_PLATE_Y, 116, 16, UI_PANEL, UI_BORDER);
+    ui_ptext_fit((sd ? 122 : 2) + 4, TB_PLATE_Y + 4, 108, UI_TEXT, b);
+  }
+  tb_marker(cur, true);
+}
+
+static void tb_footer(const char* warn) {
+  ui_fill_rect(0, FOOT_Y, 240, 160 - FOOT_Y, UI_BG);
+  if (warn) ui_text(2, FOOT_Y, UI_WARN, warn);
+  else ui_text(2, FOOT_Y, UI_DIM, "A open  START confirm  B back");
+}
+
+/* Reload the picked side if needed and show pair `row`'s mon on `side`, Up/Down over the list order. */
+typedef struct { int side, last; TradeLayout L; } TbSum;
+
+static const PkMon* tb_sum_get(int i, void* vctx) {
+  TbSum* s = (TbSum*)vctx;
+  const PkMon* m;
+  assert(s && (s->side == 0 || s->side == 1));
+  if (i < 0 || i >= g_tlist.n) return NULL;
+  TradeLoc q = g_tlist.p[i].loc[s->side];
+  if (q.kind == TLOC_PARTY) {
+    if (q.pslot >= 6) return NULL;
+    if (!pk_decode_mon(g_sb1 + s->L.party_off + q.pslot * 100, true, &g_party[q.pslot])) g_party[q.pslot].species = 0;
+    m = &g_party[q.pslot];
+  } else {
+    if (q.box >= G3_TOTAL_BOXES || q.bslot >= G3_IN_BOX) return NULL;
+    read_box_into(g_save, g_loaded_slot, q.box);
+    m = &g_boxmons[q.bslot];
+  }
+  if (m->species) s->last = i;
+  return m;
+}
+
+static const char* tb_summary(int row, int side) {
+  TbSum s;
+  assert(row >= 0 && row < g_tlist.n);
+  s.side = side; s.last = row;
+  if (!tf_ensure_side(side)) return "Cannot read save";
+  if (!trade_layout(trade_detect_game(g_save, g_loaded_slot, g_sb1), &s.L)) return "Unknown game";
+  pls_inspect_nav(tb_sum_get, &s, row, g_tlist.n, NULL, NULL);
+  return NULL;
+}
+
+/* A on a pair: the row menu. Returns a footer warning or NULL; *changed when the list was edited. */
+static const char* const tb_menu_items[6] = {
+  "Change GAME 1 mon", "Change GAME 2 mon", "Summary GAME 1 mon", "Summary GAME 2 mon", "Remove pair", "Back" };
+
+static int tb_menu_pick(void) {
+  int sel = 0;
+  ui_panel(38, 22, 164, 88, UI_PANEL, UI_BORDER);
+  for (;;) {
+    for (int i = 0; i < 6; i++) ui_text_sel(44, 28 + i * 13, 152, i == sel, UI_TEXT, tb_menu_items[i]);
+    vsync();
+    u16 mv = key_repeat(KEY_UP | KEY_DOWN);
+    u16 hit = key_hit(KEY_A | KEY_B);
+    if (hit & KEY_B) return 5;
+    if (hit & KEY_A) return sel;
+    if (mv & KEY_DOWN) sel = (sel + 1) % 6;
+    else if (mv & KEY_UP) sel = (sel + 5) % 6;
+  }
+}
+
+/* A change: re-pick one side of row `row`. */
+static const char* tb_change(int row, int side) {
+  TradeLoc loc; uint16_t sp; uint8_t lv;
+  TradeLoc old = g_tlist.p[row].loc[side];
+  assert(row >= 0 && row < g_tlist.n);
+  if (!trade_pick_one(side, &old, &loc, &sp, &lv)) return NULL;
+  if (tl_set(&g_tlist, row, side, &loc, sp, lv) != TL_OK) return "That mon is already in the list";
+  g_tf.last[side] = loc; g_tf.have_last[side] = true;
+  return NULL;
+}
+
+/* Returns the cursor row to keep, or sets *warn. */
+static int tb_row_menu(int row, const char** warn) {
+  int it = tb_menu_pick();
+  *warn = NULL;
+  if (it <= 1) *warn = tb_change(row, it);
+  else if (it <= 3) *warn = tb_summary(row, it - 2);
+  else if (it == 4) { (void)tl_remove(&g_tlist, row); if (row > g_tlist.n) row = g_tlist.n; }
+  return row;
+}
+
+/* A on "+ ADD PAIR": GAME 1 then GAME 2; B in either drops the half pair. */
+static const char* tb_add_pair(void) {
+  TlPair p;
+  memset(&p, 0, sizeof p);
+  for (int sd = 0; sd < 2; sd++)
+    if (!trade_pick_one(sd, NULL, &p.loc[sd], &p.sp[sd], &p.lv[sd])) return NULL;
+  if (tl_add(&g_tlist, &p) != TL_OK) return "That mon is already in the list";
+  for (int sd = 0; sd < 2; sd++) { g_tf.last[sd] = p.loc[sd]; g_tf.have_last[sd] = true; }
+  return NULL;
+}
+
+/* START: the dry-run (nothing is written). Failure keeps the list and says why on the footer. */
+static const char* tb_start(void) {
+  if (g_tlist.n < 1) return "Add a pair first";
+  log_line("=== TRADE (%d-for-%d) ===", (int)g_tlist.n, (int)g_tlist.n);
+  log_save_identity("TRADE SAVE1", g_tf.path[0], trade_tag(&g_tf.e[0]), &g_tf.e[0]);
+  log_save_identity("TRADE SAVE2", g_tf.path[1], trade_tag(&g_tf.e[1]), &g_tf.e[1]);
+  show_msg("Checking trade...", "(nothing written)");
+  SfStatus st = trade_core_call(false, s_tr);
+  if (st != SF_OK) log_line("trade dry-run failed: %s", sf_status_str(st));
+  log_flush_to_sd(LOG_PATH);
+  return st == SF_OK ? NULL : trade_status_text(st);
+}
+
+static bool tb_discard(void) {
+  ui_panel(40, 50, 160, 40, UI_PANEL, UI_WARN);
+  ui_text(52, 58, UI_WARN, "Discard list?");
+  ui_text(52, 72, UI_DIM, "A yes / B no");
+  return (wait_keys(KEY_A | KEY_B) & KEY_A) != 0;
+}
+
+/* S2. TB_GO = dry-run passed (s_tr holds it); TB_BACK = back to S1 (the list is empty). */
+static int trade_builder(void) {
+  int cur = g_tlist.n < TL_MAX ? g_tlist.n : TL_MAX - 1;
+  const char* warn = NULL;
+  bool full = true;
+  assert(g_tlist.n <= TL_MAX);
+  for (;;) {
+    int rows = g_tlist.n + (g_tlist.n < TL_MAX ? 1 : 0);
+    if (cur >= rows) cur = rows - 1;
+    if (full) { tb_render_list(cur); tb_footer(warn); full = false; }
+    vsync();
+    u16 mv = key_repeat(KEY_UP | KEY_DOWN);
+    u16 hit = key_hit(KEY_A | KEY_B | KEY_START);
+    if (!mv && !hit) continue;
+    if (warn) { warn = NULL; tb_footer(NULL); }
+    int old = cur;
+    if (mv & KEY_DOWN) cur = (cur + 1) % rows;
+    else if (mv & KEY_UP) cur = (cur + rows - 1) % rows;
+    if (cur != old) { tb_marker(old, false); tb_marker(cur, true); }
+    if (hit & KEY_A) {
+      if (cur >= g_tlist.n) {
+        warn = tb_add_pair();
+        cur = g_tlist.n < TL_MAX ? g_tlist.n : TL_MAX - 1;     /* back on "+ ADD PAIR" (row 5 at 6/6) */
+      } else cur = tb_row_menu(cur, &warn);
+      full = true;
+    } else if (hit & KEY_START) {
+      warn = tb_start();
+      if (!warn) return TB_GO;
+      cur = 0; full = true;
+    } else if (hit & KEY_B) {
+      if (g_tlist.n == 0) return TB_BACK;
+      if (tb_discard()) { tl_init(&g_tlist); return TB_BACK; }
+      full = true;
+    }
+  }
 }
 
 static bool trade_confirm_multi(const BrEntry* a, const BrEntry* b, const TradeResult tr[], int n) {
@@ -2044,52 +2299,33 @@ static void run_trade_flow(void) {
     ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
     return;
   }
-  static char     pathA[PATH_MAX], pathB[PATH_MAX];
-  static BrEntry  eA, eB;
-  static TradeLoc locsA[TRADE_UI_MAX], locsB[TRADE_UI_MAX];
-  static uint16_t spA[TRADE_UI_MAX], spB[TRADE_UI_MAX];
-  int nA = 0, nB = 0;
+  bool keep = false;
+  g_loaded_side = -1;
+  tl_init(&g_tlist);
+  memset(&g_tf.have_last, 0, sizeof g_tf.have_last);
   g_trade_mode = 1;
-  bool ok = trade_choose_games(pathA, &eA, pathB, &eB) &&
-            trade_pick_list(0, pathA, &eA, locsA, spA, &nA, 0, NULL, 0) &&
-            trade_pick_list(1, pathB, &eB, locsB, spB, &nB, nA, spA, nA);
+  for (;;) {                                         /* S1 -> S2; S2's B returns here with both games kept */
+    if (!trade_choose_games(g_tf.path[0], &g_tf.e[0], g_tf.path[1], &g_tf.e[1], keep)) { g_trade_mode = 0; return; }
+    keep = true;
+    memset(&g_tf.have_last, 0, sizeof g_tf.have_last);   /* a new game choice: the pickers open on the current box */
+    if (trade_builder() == TB_GO) break;
+  }
   g_trade_mode = 0;
-  if (!ok) return;
-  if (trade_path_same(pathA, pathB)) {
-    show_msg("Pick two DIFFERENT saves", NULL); ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
-    return;
-  }
-  if (nA != nB || nA < 1) {   /* the picker forces equal counts; guard anyway */
-    show_msg("Counts must match", "Same number each side."); ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
-    return;
-  }
-
-  log_line("=== TRADE (%d-for-%d) ===", nA, nA);
-  log_save_identity("TRADE SAVE1", pathA, trade_tag(&eA), &eA);
-  log_save_identity("TRADE SAVE2", pathB, trade_tag(&eB), &eB);
-  log_flush_to_sd(LOG_PATH);
-
+  int n = g_tlist.n;
   bool bak = config_get_make_backups();
-  show_msg("Checking trade...", "(nothing written)");
-  static TradeResult tr[TRADE_UI_MAX];
-  SfStatus st = sf_trade_multi(pathA, locsA, pathB, locsB, nA, false, bak, g_save, tr);
-  log_flush_to_sd(LOG_PATH);
-  if (st == SF_ERR_SAME) { result_screen("TRADE REFUSED", UI_WARN, "Both picks are the same", "save file. Nothing written."); return; }
-  if (st != SF_OK) { result_screen("TRADE CHECK FAILED", UI_WARN, sf_status_str(st), "Nothing written."); return; }
+  if (!trade_confirm_multi(&g_tf.e[0], &g_tf.e[1], s_tr, n)) { play_jingle(SFX_CANCEL, 18); return; }
 
-  if (!trade_confirm_multi(&eA, &eB, tr, nA)) { play_jingle(SFX_CANCEL, 18); return; }
-
-  trade_animation(tr[0].givenA, tr[0].givenB);       /* representative flourish */
+  trade_animation(s_tr[0].givenA, s_tr[0].givenB);   /* representative flourish */
   show_msg("Trading (writing both)...", NULL);
-  st = sf_trade_multi(pathA, locsA, pathB, locsB, nA, true, bak, g_save, tr);
+  SfStatus st = trade_core_call(true, s_tr);
   log_line("trade multi commit: %s", st == SF_OK ? "OK" : sf_status_str(st));
   log_flush_to_sd(LOG_PATH);
   if (st == SF_OK) {
-    trade_success_anim(tr[0].a_recv_final, tr[0].b_recv_final);
-    char sub[40]; siprintf(sub, "%d-for-%d; both updated%s", nA, nA, bak ? " (.bak)" : "");
+    trade_success_anim(s_tr[0].a_recv_final, s_tr[0].b_recv_final);
+    char sub[40]; siprintf(sub, "%d-for-%d; both updated%s", n, n, bak ? " (.bak)" : "");
     result_screen("TRADE COMPLETE", UI_OK, sub, "Genuine: friendship/dex/evo.");
   } else {
-    result_screen("TRADE FAILED", UI_WARN, sf_status_str(st), bak ? "Backups kept." : "No backup made.");
+    result_screen("TRADE FAILED", UI_WARN, trade_status_text(st), bak ? "Backups kept." : "No backup made.");
   }
 }
 
@@ -2560,7 +2796,7 @@ int main(void) {
   }
   char last_dir[PATH_MAX];
   if (config_get_last_dir(last_dir, sizeof(last_dir)) && last_dir[0] == '/') {
-    if (canon_dir(last_dir, g_cwd)) log_line("restored last dir: %s", g_cwd);
+    if (sf_canon_dir(last_dir, g_cwd, sizeof g_cwd)) log_line("restored last dir: %s", g_cwd);
     else { strcpy(g_cwd, "/"); log_line("last dir %s: not canonical, using /", last_dir); }
   }
 
