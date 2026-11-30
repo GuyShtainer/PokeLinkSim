@@ -2852,7 +2852,7 @@ static bool fuse_locate(const FuseApp* fa, FuseBuf* b, bool* old) {
     if (pick_gba(b->app_path, ft_pick_title, ft_foot_pick, false, dir_exists(APP_DIR) ? APP_DIR : "/", accept_app) != PG_PICK)
       return false;
   }
-  if (!fuse_out_path(b)) return false;
+  if (!fuse_out_path(b)) { (void)box_wait(FT_BOX_CANT, NULL, false); return false; }
   *old = false;
   if (!fuse_sd_out_ok(b->out, b->app_path, old)) {
     FtBoxId box = strcasecmp(b->out, b->app_path) == 0 ? FT_BOX_RENAME : FT_BOX_CANT;
@@ -3070,8 +3070,9 @@ static void fuse_draw_fail(const FuseResult* r) {
     case FU_FRAGMENTED:
       fuse_body(0, UI_WARN, ft_frag_1);
       ft_line_pieces(l, r->runs); fuse_body(1, UI_WARN, l); row = 2; break;
-    case FU_NO_SPACE:  fuse_body(0, UI_WARN, "Not enough free space."); break;
-    default:           fuse_body(0, UI_WARN, ft_stopped); break;
+    case FU_NO_SPACE:  fuse_body(0, UI_WARN, ft_no_space); break;
+    case FU_CANCELLED: fuse_body(0, UI_WARN, ft_stopped); break;
+    default:           fuse_body(0, UI_WARN, ft_cant_fuse); break;
   }
   fuse_body_lines(&ft_body[FT_BODY_NOTHING], row);
 }

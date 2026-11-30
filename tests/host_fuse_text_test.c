@@ -47,7 +47,7 @@ int main(void) {
   /* fixed strings */
   const char* fx[] = { ft_title_fuse, ft_checking_card, ft_replaces_1, ft_replaces_2, ft_keep_1, ft_keep_2,
     ft_keep_3, ft_delete_old_a, ft_delete_q, ft_makes, ft_rereading, ft_ok_1, ft_ok_2, ft_ok_3, ft_ok_keep,
-    ft_ok_cache, ft_stopped, ft_frag_1, ft_phase[0], ft_phase[1], ft_phase[2], ft_phase[3] };
+    ft_ok_cache, ft_stopped, ft_cant_fuse, ft_no_space, ft_frag_1, ft_phase[0], ft_phase[1], ft_phase[2], ft_phase[3] };
   for (unsigned i = 0; i < sizeof fx / sizeof fx[0]; i++) lim(fx[i], FT_BODY_MAX, "fixed line");
   lim(ft_uv_old_gone, FT_BODY_MAX, "uv old gone");
   for (int i = 1; i < 4; i++) lim(ft_uv_why[i], FT_BODY_MAX, "uv why");

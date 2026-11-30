@@ -57,7 +57,7 @@ extern const char ft_makes[];                /* "Makes PokeLinkSim.gba in" */
 extern const char* const ft_phase[4];        /* Preparing Writing Checking Finishing */
 extern const char ft_rereading[];            /* "Re-reading 19 spots" */
 extern const char ft_ok_1[], ft_ok_2[], ft_ok_3[], ft_ok_keep[], ft_ok_cache[];
-extern const char ft_stopped[], ft_frag_1[];
+extern const char ft_stopped[], ft_cant_fuse[], ft_no_space[], ft_frag_1[];
 extern const char ft_uv_old_gone[];          /* Unverified line 1 when an old output existed */
 extern const char* const ft_uv_why[5];       /* index UV_* (0 unused); [4] has a %s for the size */
 

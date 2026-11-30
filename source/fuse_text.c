@@ -110,6 +110,8 @@ const char ft_ok_3[]             = "Omega menu and open";
 const char ft_ok_keep[]          = "Keep the -artless file too.";
 const char ft_ok_cache[]         = "Add-on cache not cleared.";
 const char ft_stopped[]          = "Stopped.";
+const char ft_cant_fuse[]        = "Couldn't fuse.";
+const char ft_no_space[]         = "Not enough free space.";
 const char ft_frag_1[]           = "Card too fragmented:";
 const char* const ft_uv_why[5]   = { "", "Art ROM unreadable now.", "fuse.tmp still there.",
                                      "New file has wrong size.", "Re-read failed at %s" };
@@ -118,7 +120,7 @@ const char* const ft_uv_why[5]   = { "", "Art ROM unreadable now.", "fuse.tmp st
 
 void ft_line_game(char* out, const char* game, const char* code, int rev) {
   OUT(); assert(game && code);
-  snprintf(out, FT_LINE_MAX, "Game  %s (%s rev %d)", game, code, rev);
+  snprintf(out, FT_LINE_MAX, "Game  %s (%s rev %d)", game, code, rev > 9 ? 9 : rev);
 }
 void ft_line_from(char* out, const char* path) {
   char f[24];
@@ -159,7 +161,7 @@ void ft_line_crc(char* out, uint32_t crc) {
   snprintf(out, FT_LINE_MAX, "CRC32 %08X", (unsigned)crc);
 }
 void ft_line_outpath(char* out, const char* folder) {
-  char full[FT_LINE_MAX * 4];
+  char full[272];                       /* PATH_MAX (256) + the file name, so a long folder is not cut before path_fit */
   OUT(); assert(folder);
   snprintf(full, sizeof full, "%s%s", folder, FT_OUT_NAME);
   path_fit(full, out, 29);
