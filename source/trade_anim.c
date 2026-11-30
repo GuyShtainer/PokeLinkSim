@@ -173,6 +173,9 @@ static void frame_set(int n, const uint8_t bank[], int t) {
     }
 }
 
+/* The crossing's t (0..TANIM_T_END), 0 outside tanim_cross: only the emulator chains peek it (until:g_tanim_t>=N). */
+volatile uint16_t g_tanim_t;
+
 void tanim_cross(const uint16_t spA[], const uint16_t spB[], int n, bool art, bool anim_on) {
   if (!anim_on) return;
   assert(spA != 0 && spB != 0);
@@ -197,6 +200,7 @@ void tanim_cross(const uint16_t spA[], const uint16_t spB[], int n, bool art, bo
 
   int bg2 = REG_BG2CNT & 3;
   REG_BG2CNT = (REG_BG2CNT & ~3) | 3;               /* sprites above the bitmap */
+  g_tanim_t = 0;
   frame_set(n, bank, 0);
   REG_DISPCNT |= DCNT_OBJ | DCNT_OBJ_1D;
   int p = 0;                                        /* progress in 96ths: 96 frames normal */
@@ -204,7 +208,9 @@ void tanim_cross(const uint16_t spA[], const uint16_t spB[], int n, bool art, bo
     VBlankIntrWait(); key_poll(); sfx_tick();      /* the trade jingle steps once per frame */
     p = tanim_advance(p, key_is_down(KEY_R) != 0);
     frame_set(n, bank, tanim_t_of(p));
+    g_tanim_t = (uint16_t)tanim_t_of(p);      /* after the OAM: a peek that sees t finds t's frame placed */
   }
+  g_tanim_t = 0;
   VBlankIntrWait();
   for (int k = 0; k < 2 * n; k++) obj_hide(&oam_mem[k]);
   REG_DISPCNT &= ~DCNT_OBJ;

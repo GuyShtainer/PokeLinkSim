@@ -45,6 +45,7 @@
 #include "log.h"
 #include "ui.h"
 #include "rom_art.h"       /* the registered ROM: icons/wallpapers/glove */
+#include "fused_rom.h"      /* the ROM appended to this image (fuse) */
 #include "art_draw.h"      /* Mode-3 icons from that ROM */
 #include "gen3_names.h"
 #include "team_prefs.h"
@@ -2672,6 +2673,20 @@ static void pick_art_rom(void) {
   s_pvalid = false;                                 /* g_entries was repurposed */
 }
 
+/* Art source at boot (fuse): a fused image reads its art from the appended ROM; if that ROM is unusable, or the
+ * image is not fused, today's SD path with the configured Art ROM. Called once, after config_load. */
+static bool s_img_fused = false;       /* fused_rom_present(NULL), read once; Settings rows read this */
+static void art_attach(void) {
+  s_img_fused = fused_rom_present(NULL);
+  if (s_img_fused) {
+    if (romart_open_fused()) { log_line("art: fused %s", romart_label()); return; }
+    log_line("art: fused ROM unusable, trying SD");
+  }
+  char ar[PATH_MAX];
+  if (config_get_art_rom(ar, sizeof(ar)) && !romart_open(ar))
+    log_line("art rom %s: not usable, running artless", ar);
+}
+
 static void app_settings(void) {
   static const char* labels[11] = { "Style", "Palette", "Menu Layout", "Animations",
                                     "Sound", "Backups", "Quick Mix", "Show .bak",
@@ -2696,14 +2711,18 @@ static void app_settings(void) {
           case 6: siprintf(val, "< %s >", config_get_quick_mode() ? "On" : "Off"); break;
           case 7: siprintf(val, "< %s >", config_get_show_bak() ? "On" : "Off"); break;
           case 8: siprintf(val, "< %s >", config_get_turbo_backup() ? "On" : "Off"); break;
-          case 9: siprintf(val, "%s", romart_label()); break;
+          case 9: if (!s_img_fused) siprintf(val, "%s", romart_label());
+                  else if (romart_is_fused()) siprintf(val, "Built in: %s", romart_game());
+                  else siprintf(val, "Built in: unusable");
+                  break;
           default: siprintf(val, "v0.9"); break;
         }
         u16 link = (i == 5 && !config_get_make_backups()) ? g_theme.warn : g_theme.text;
         ui_text_sel(6, y, 228, s, link, labels[i]);
         ui_text(232 - (int)strlen(val) * 8, y, s ? sel_bar_ink() : g_theme.accent, val);
       }
-      ui_hint_bar("<> change  A pick ROM", "B back");
+      if (s_img_fused && sel == 9) ui_hint_bar("A info", "B back");
+      else ui_hint_bar("<> change  A pick ROM", "B back");
       ui_overlay();
       dirty = false;
     }
@@ -2713,6 +2732,16 @@ static void app_settings(void) {
     if (!mv && !hit) continue;
     dirty = true;
     if (hit & KEY_B) { config_save(CONFIG_PATH); return; }
+    if (sel == 9 && s_img_fused && (hit & (KEY_A | KEY_SELECT))) {   /* fused image: art is built in, no picker, no clear */
+      if (hit & KEY_A) {
+        if (romart_is_fused()) {
+          char body[40]; siprintf(body, "%s is fused in.", romart_game());
+          show_msg("Art is built in", body);
+        } else show_msg("Built-in game unreadable", "Using the Art ROM instead.");
+        ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
+      }
+      continue;
+    }
     if (sel == 9 && (hit & KEY_A)) { pick_art_rom(); continue; }
     if (sel == 9 && (hit & KEY_SELECT)) { romart_close(); config_set_art_rom(""); continue; }
     int d = (mv & KEY_RIGHT) ? 1 : (mv & KEY_LEFT) ? -1 : 0;
@@ -2908,11 +2937,7 @@ int main(void) {
   config_load(CONFIG_PATH);
   ui_set_palette((Palette)config_get_theme());   /* apply persisted look before any menu */
   ui_set_style((Style)config_get_style());
-  {
-    char ar[PATH_MAX];
-    if (config_get_art_rom(ar, sizeof(ar)) && !romart_open(ar))
-      log_line("art rom %s: not usable, running artless", ar);
-  }
+  art_attach();
   char last_dir[PATH_MAX];
   if (config_get_last_dir(last_dir, sizeof(last_dir)) && last_dir[0] == '/') {
     if (sf_canon_dir(last_dir, g_cwd, sizeof g_cwd)) log_line("restored last dir: %s", g_cwd);
