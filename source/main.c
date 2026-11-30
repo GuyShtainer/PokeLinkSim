@@ -230,6 +230,31 @@ static bool dir_exists(const char* path) {
   return true;
 }
 
+/* Rebuild a restored folder from the card's own stored names (case/alias canonical), so a
+ * settings.ini spelling like "/saves/." or "/saves." can never alias one file under two paths.
+ * Rejects ".", "..", backslashes, trailing dot/space parts. Kept off main's frame. */
+__attribute__((noinline)) static bool canon_dir(const char* in, char* out) {
+  char comp[BR_NAME], probe[PATH_MAX];
+  FILINFO fi;
+  assert(in && out);
+  strcpy(out, "/");
+  for (const char* p = in; *p; ) {
+    while (*p == '/') p++;
+    if (!*p) break;
+    int n = 0;
+    while (p[n] && p[n] != '/') n++;
+    if (n >= BR_NAME) return false;
+    memcpy(comp, p, (size_t)n); comp[n] = 0; p += n;
+    if (!strcmp(comp, ".") || !strcmp(comp, "..") || strchr(comp, '\\') ||
+        comp[n - 1] == '.' || comp[n - 1] == ' ') return false;
+    if (!path_join(out, comp, probe) || f_stat(probe, &fi) != FR_OK || !(fi.fattrib & AM_DIR)) return false;
+    if (!path_join(out, fi.fname, probe)) return false;      /* the stored name */
+    strcpy(out, probe);
+  }
+  return true;
+}
+
+
 /* Remember the current folder so the next launch reopens it (saves usually live
  * in the same place). Best-effort: a failed write just isn't remembered. */
 static void persist_cwd(void) {
@@ -2510,11 +2535,9 @@ int main(void) {
       log_line("art rom %s: not usable, running artless", ar);
   }
   char last_dir[PATH_MAX];
-  if (config_get_last_dir(last_dir, sizeof(last_dir)) &&
-      last_dir[0] == '/' && dir_exists(last_dir)) {
-    strcpy(g_cwd, last_dir);
-    for (int n = (int)strlen(g_cwd); n > 1 && g_cwd[n - 1] == '/'; n--) g_cwd[n - 1] = 0;   /* no trailing '/' */
-    log_line("restored last dir: %s", g_cwd);
+  if (config_get_last_dir(last_dir, sizeof(last_dir)) && last_dir[0] == '/') {
+    if (canon_dir(last_dir, g_cwd)) log_line("restored last dir: %s", g_cwd);
+    else { strcpy(g_cwd, "/"); log_line("last dir %s: not canonical, using /", last_dir); }
   }
 
   int wr = log_flush_to_sd(LOG_PATH);
