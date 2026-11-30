@@ -343,6 +343,18 @@ def smoke(args: argparse.Namespace) -> int:
         raised = True
     print(f"CASE until: on a symbol that never moves raises: {'ok' if raised else 'FAIL'}")
     results.append(raised)
+    pose_addr = runner.symbol("s_pose")
+    runner.core.memory.u8.raw_write(pose_addr, 0)
+    run_steps(runner, "untilz:s_pose:5", args.out)             # control: already 0 returns at once
+    runner.core.memory.u8.raw_write(pose_addr, 1)
+    try:
+        run_steps(runner, "untilz:s_pose:5", args.out)
+        raised_z = False
+    except RunnerError:
+        raised_z = True
+    runner.core.memory.u8.raw_write(pose_addr, 0)
+    print(f"CASE untilz: on a symbol that never reaches 0 raises: {'ok' if raised_z else 'FAIL'}")
+    results.append(raised_z)
     ok = sum(results)
     print(f"CASES {ok}/{len(results)}")
     return 0 if ok == len(results) else 1
