@@ -156,6 +156,15 @@ step "baseline Emerald.sav == golden-card/n1_A.sav (byte-exact, the A side)"
 echo "919579654d379c1a0888c380179e09ba8789905d82fabe024938e447e9f59366  $HOME/.cache/pokelinksim-vsd/golden-card/n1_A.sav" | shasum -a 256 -c -
 cmp "/tmp/gate-tui-$LANE-baseline/saves_Emerald.sav.post.sav" "$HOME/.cache/pokelinksim-vsd/golden-card/n1_A.sav"
 
+# 7b. ROM pose-swap path (L7 review F1): the probe image on card-rom, S3 box 5 (30 icons).
+# Asserts A1 30 cached, A2 every swap return inside vblank (>= 160), A3 the pump drains 30/30 one frame
+# after a pose flip, A4 a canary poke zeroes s_cache. A missing card-rom or ROM is a red, not a skip.
+step "probe build (PLS_SWAP_PROBE)"
+make VSD=1 BUILD=build-probe PROJ=PokeLinkSim-probe EXTRA_DEFS=-DPLS_SWAP_PROBE all 2>&1 | tail -1
+step "ROM pose-swap probe (A1-A4 on card-rom)"
+rm -rf "/tmp/gate-tui-$LANE-probe"
+"$PY" tools/swap_probe.py --rom PokeLinkSim-probe.gba --out "/tmp/gate-tui-$LANE-probe"
+
 # 8. stack (rebuilds build/ and build_turbo/ with the call-graph flags; no -j: *.su races)
 stack() { # stack ELF BUILD_DIR MAKE_TARGET
   step "stack build $3"; make "$3" STACKINFO=1 2>&1 | tail -1
