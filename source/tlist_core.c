@@ -16,6 +16,19 @@ static int put_str(char* b, int n, int cap, const char* s) {
   b[n] = 0;
   return n;
 }
+/* put_str capped at m characters of s. */
+static int put_str_n(char* b, int n, int cap, const char* s, int m) {
+  assert(b && s && n >= 0 && n < cap && m >= 0);
+  while (*s && m > 0 && n < cap - 1) { b[n++] = *s++; m--; }
+  b[n] = 0;
+  return n;
+}
+static int ndig(int v) {
+  int k = 1;
+  assert(v >= 0);
+  while (v >= 10 && k < 7) { v /= 10; k++; }
+  return k;
+}
 static int put_int(char* b, int n, int cap, int v) {
   char t[8]; int k = 0;
   assert(b && n >= 0 && n < cap);
@@ -91,18 +104,35 @@ TlErr tl_valid(const TradeList* l) {
   return TL_OK;
 }
 
-/* "NAME Lxx" */
-static int put_mon(char* b, int n, int cap, uint16_t sp, uint8_t lv) {
-  n = put_str(b, n, cap, gen3_species_name(sp));
+/* "NAME Lxx", the name cut to nm chars so the level is never cut. */
+static int put_mon(char* b, int n, int cap, uint16_t sp, uint8_t lv, int nm) {
+  assert(b && n >= 0 && n < cap && nm >= 0);
+  n = put_str_n(b, n, cap, gen3_species_name(sp), nm);
   n = put_str(b, n, cap, " L");
-  return put_int(b, n, cap, lv);
+  n = put_int(b, n, cap, lv);
+  assert(n < cap);
+  return n;
 }
 
+/* n = prefix length already in b (the "N " row index). The names share what the fixed
+ * parts leave of COLS: a short name gives its spare room to the other; worst case
+ * (10-char names + L100 + "9 ") keeps >= 7 each. The level is never cut. */
 static void label_body(const TradeList* l, int i, char* b, int n) {
-  n = put_mon(b, n, 32, l->p[i].sp[0], l->p[i].lv[0]);
+  assert(l && b && i >= 0 && i < l->n && n >= 0 && n < 32);
+  int fixed = n + 2 + ndig(l->p[i].lv[0]) + 3 + 2 + ndig(l->p[i].lv[1]);
+  int avail = COLS - fixed, half = avail / 2;
+  int w0 = (int)strlen(gen3_species_name(l->p[i].sp[0]));
+  int w1 = (int)strlen(gen3_species_name(l->p[i].sp[1]));
+  int nm0 = half, nm1 = half;
+  if (w0 + w1 <= avail) { nm0 = w0; nm1 = w1; }
+  else if (w0 <= half) { nm0 = w0; nm1 = avail - w0; }
+  else if (w1 <= half) { nm1 = w1; nm0 = avail - w1; }
+  if (nm0 < 1) nm0 = 1;
+  if (nm1 < 1) nm1 = 1;
+  n = put_mon(b, n, 32, l->p[i].sp[0], l->p[i].lv[0], nm0);
   n = put_str(b, n, 32, " > ");
-  (void)put_mon(b, n, 32, l->p[i].sp[1], l->p[i].lv[1]);
-  if (strlen(b) > COLS) b[COLS] = 0;
+  n = put_mon(b, n, 32, l->p[i].sp[1], l->p[i].lv[1], nm1);
+  assert(n <= COLS);
 }
 
 void tl_row_label(const TradeList* l, int i, char out[32]) {

@@ -73,6 +73,24 @@ static void test_labels(void) {
     if (strlen(b) > 30) { CHECK(strlen(b) <= 30); break; }
   }
   tl_row_label(&l, 9, b); CHECK(b[0] == 0);
+  /* L100 case: the level is never cut, whatever the names (L1-1) */
+  {
+    TradeList m; tl_init(&m);
+    TlPair q = pair(bloc(0, 0), bloc(0, 1)); q.sp[0] = 404; q.sp[1] = 405; q.lv[0] = 72; q.lv[1] = 100;
+    tl_add(&m, &q); tl_row_label(&m, 0, b);
+    CHECK(strlen(b) <= 30); CHECK(strstr(b, " L72 > ") != NULL); CHECK(strcmp(b + strlen(b) - 4, "L100") == 0);
+    int bad = 0;
+    for (int a = 0; a < 412; a++) for (int c = 0; c < 412; c += 7) {
+      TradeList n2; tl_init(&n2);
+      TlPair r = pair(bloc(0, 0), bloc(0, 1)); r.sp[0] = (uint16_t)a; r.sp[1] = (uint16_t)c; r.lv[0] = r.lv[1] = 100;
+      tl_add(&n2, &r);
+      tl_row_label(&n2, 0, b);
+      if (strlen(b) > 30 || strstr(b, " L100 > ") == NULL || strcmp(b + strlen(b) - 4, "L100") != 0) bad++;
+      tl_confirm_label(&n2, 0, b);
+      if (strlen(b) > 30 || strstr(b, " L100 > ") == NULL || strcmp(b + strlen(b) - 4, "L100") != 0) bad++;
+    }
+    CHECK(bad == 0);
+  }
 }
 
 static void test_evo(void) {
