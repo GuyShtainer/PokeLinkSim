@@ -18,7 +18,9 @@ devices; never share or upload it.
 Exit codes (shared with source/fuse_core.h): 0 ok, 1 I/O or usage, 2 not a pinned retail ROM
 (or the output would overwrite an input), 3 already fused (use --force), 4 over 20 MiB,
 5 not a stamped PokeLinkSim build / no single record / stamp mismatch / bad --check,
-6 the record's magic occurs inside the game, 7 not a full 16 MiB file.
+6 the record's magic occurs inside the game, 7 not a full 16 MiB file,
+8 OUT exists and is not a fused PokeLinkSim (script-only), 9 a supported header but not an exact
+dump (script-only).
 """
 from __future__ import annotations
 
