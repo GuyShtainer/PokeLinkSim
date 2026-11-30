@@ -13,3 +13,5 @@ cp "$ROM_DIR/FireRed.sav"  "$T/POKEMON_FIRE_BPRE01.sav"
 rm -rf "${OUT:?}"; mkdir -p "$OUT"
 PLS_SF_CARD=1 PLS_SF_REQUIRE=1 PLS_FIXTURES="$T" PLS_SF_OUT="$OUT" sh "$ROOT/tools/build_sf_host.sh" >/dev/null
 ls "$OUT"
+# Pin the A side: a different tree or card must not silently redefine "golden".
+echo "919579654d379c1a0888c380179e09ba8789905d82fabe024938e447e9f59366  $OUT/n1_A.sav" | shasum -a 256 -c - >&2

@@ -42,10 +42,11 @@ step() { STEP="$1"; echo "=== $1"; }
 
 # 2. sav_check
 step "build sav_check"
-if [ ! -x tools/sav_check ] || [ tools/sav_check.c -nt tools/sav_check ]; then
-  cc -O1 -Isource -DTP_HOST tools/sav_check.c source/gen3_save.c source/gen3_mon.c source/gen3_box.c \
-    source/trade.c source/data_tables.c source/gen3_names.c -o tools/sav_check
-fi
+# always rebuilt into $TMPD: the binary also links gen3_mon/gen3_box/trade, so an mtime test on
+# sav_check.c alone could run a stale one. tools/sav_check (used by mk_card/chains) is refreshed from it.
+cc -O1 -Isource -DTP_HOST tools/sav_check.c source/gen3_save.c source/gen3_mon.c source/gen3_box.c \
+  source/trade.c source/data_tables.c source/gen3_names.c -o "$TMPD/bin/sav_check"
+cp "$TMPD/bin/sav_check" tools/sav_check
 
 # 3. host tests: compiled from the worktree, run with the main checkout's tests/ as cwd
 # (they open fixtures/... relative to it). A test whose .c is not in the tree yet is skipped.
