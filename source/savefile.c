@@ -38,6 +38,7 @@ const char* sf_status_str(SfStatus s) {
     case SF_ERR_PARSE:  return "parse/validate failed";
     case SF_ERR_RENAME: return "rename failed";
     case SF_ERR_LAYOUT: return "layout error";
+    case SF_ERR_DUP:    return "duplicate location";
     default:            return "?";
   }
 }
@@ -602,6 +603,37 @@ static SfStatus trade_extract_loc(const char* path, const TradeLoc* loc, uint8_t
   return SF_OK;
 }
 
+/* Read-once extraction of n mons from one save: ONE sf_read_full, ONE parse, ONE sb1
+ * rebuild, then n trade_read_core calls (the image is not modified). Fills cores[i],
+ * tails[i], sp[i] and *out_game. */
+static SfStatus trade_extract_many(const char* path, const TradeLoc locs[], int n, uint8_t* work,
+                                   uint8_t cores[][100], bool tails[], TradeGame* out_game,
+                                   uint16_t sp[]) {
+  if (n < 1 || n > SF_MAX_TRADE || !out_game) return SF_ERR_LAYOUT;
+  uint32_t size = 0;
+  SfStatus st = sf_read_full(path, work, G3_SAVE_FILE_SIZE, &size);
+  if (st != SF_OK) return st;
+  Gen3SaveInfo info;
+  if (!gen3_parse_into(work, size, &info, s_sb1) || !info.sb1_ok) return SF_ERR_PARSE;
+  int slot = info.slot;
+  if (gen3_read_saveblock1(work, slot, s_sb1) != G3_SAVEBLOCK1_BYTES) return SF_ERR_LAYOUT;
+  TradeGame g = trade_detect_game(work, slot, s_sb1);
+  if (g == TG_UNKNOWN) return SF_ERR_LAYOUT;
+  for (int i = 0; i < n; i++)
+    if (!trade_read_core(work, slot, g, &locs[i], cores[i], &tails[i], &sp[i]))
+      return SF_ERR_PARSE;   /* empty slot / egg / bad layout */
+  *out_game = g;
+  return SF_OK;
+}
+
+/* True when any loc repeats within locs[0..n). */
+static bool trade_locs_have_dup(const TradeLoc locs[], int n) {
+  for (int i = 0; i < n; i++)
+    for (int j = i + 1; j < n; j++)
+      if (trade_loc_eq(&locs[i], &locs[j])) return true;
+  return false;
+}
+
 static int loc_tag(const TradeLoc* loc) { return loc->kind == TLOC_BOX ? 100 + loc->box : loc->pslot; }
 
 SfStatus sf_trade(const char* pathA, const TradeLoc* locA,
@@ -699,15 +731,23 @@ SfStatus sf_trade_multi(const char* pathA, const TradeLoc locsA[],
   static bool     aE[SF_MAX_TRADE], bE[SF_MAX_TRADE];
   SfStatus st;
 
-  /* Extract EVERY giveable mon from BOTH saves first (from un-touched inputs). */
-  for (int i = 0; i < n; i++) {
-    TradeGame g; uint16_t sp;
-    st = trade_extract_loc(pathA, &locsA[i], work, coresA[i], &tailsA[i], &g, &sp);
-    if (st != SF_OK) { log_line("trade multi: extract A[%d] failed (%s)", i, sf_status_str(st)); return st; }
-    if (out) { out[i].gameA = g; out[i].givenA = sp; }
-    st = trade_extract_loc(pathB, &locsB[i], work, coresB[i], &tailsB[i], &g, &sp);
-    if (st != SF_OK) { log_line("trade multi: extract B[%d] failed (%s)", i, sf_status_str(st)); return st; }
-    if (out) { out[i].gameB = g; out[i].givenB = sp; }
+  /* A location repeated within one side would place two mons into one slot. */
+  if (trade_locs_have_dup(locsA, n) || trade_locs_have_dup(locsB, n)) {
+    log_line("trade multi: duplicate location in a list");
+    return SF_ERR_DUP;
+  }
+
+  /* Extract EVERY giveable mon from BOTH saves first (from un-touched inputs):
+   * one read + parse per save, then n core reads. */
+  TradeGame gA, gB;
+  static uint16_t spA[SF_MAX_TRADE], spB[SF_MAX_TRADE];
+  st = trade_extract_many(pathA, locsA, n, work, coresA, tailsA, &gA, spA);
+  if (st != SF_OK) { log_line("trade multi: extract A failed (%s)", sf_status_str(st)); return st; }
+  st = trade_extract_many(pathB, locsB, n, work, coresB, tailsB, &gB, spB);
+  if (st != SF_OK) { log_line("trade multi: extract B failed (%s)", sf_status_str(st)); return st; }
+  if (out) for (int i = 0; i < n; i++) {
+    out[i].gameA = gA; out[i].givenA = spA[i];
+    out[i].gameB = gB; out[i].givenB = spB[i];
   }
   log_line("=== TRADE MULTI %s <-> %s : %d pairs (%s) ===", pathA, pathB, n, commit ? "commit" : "dry-run");
 

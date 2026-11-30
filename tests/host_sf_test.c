@@ -1,8 +1,8 @@
 /* Host test for sf_trade_multi (source/savefile.c) on the real FatFs over the RAM disk.
  * Built and run by tools/build_sf_host.sh. Records, from UNMODIFIED code, the CRC32 of
  * both output saves for n = 1, 3, 6 pairs (GOLDEN_*) and the sf_read_full call counts
- * at n = 6 (dry-run 14, commit 16); L3 (read-once) changes the counts to 4 and 6 and
- * must leave every CRC identical.
+ * at n = 6 (L3 read-once: dry-run 4, commit 6; was 14 and 16) and the SF_ERR_DUP guard.
+ * Every CRC is unchanged by L3.
  *
  * Fixtures: $PLS_FIXTURES (default tests/fixtures) POKEMON_EMER_BPEE00.sav and
  * POKEMON_FIRE_BPRE01.sav. Absent -> "SKIP no fixtures", exit 0, unless PLS_SF_REQUIRE=1
@@ -24,8 +24,8 @@
 #define GOLDEN_N3_B 0x478641D6u
 #define GOLDEN_N6_A 0xB5878D5Cu
 #define GOLDEN_N6_B 0x0DA92D89u
-#define READS_DRY_N6 14u
-#define READS_COMMIT_N6 16u
+#define READS_DRY_N6 4u
+#define READS_COMMIT_N6 6u
 
 static uint8_t g_work[G3_SAVE_FILE_SIZE];
 static uint8_t g_fix[2][G3_SAVE_FILE_SIZE];
@@ -114,6 +114,30 @@ static void run_n(int n, uint32_t gold_a, uint32_t gold_b) {
   rd_free();
 }
 
+static int exists(const char* p) { FILINFO fi; return f_stat(p, &fi) == FR_OK; }
+
+/* A location repeated within one side must be refused before any read or write. */
+static void run_dup(int side_b) {
+  static const TradeLoc ok[3] = { {TLOC_BOX,0,0,0}, {TLOC_BOX,0,0,1}, {TLOC_BOX,0,0,2} };
+  static const TradeLoc dup[3] = { {TLOC_BOX,0,0,1}, {TLOC_BOX,0,0,2}, {TLOC_BOX,0,0,1} };
+  CHECK(mount_fresh(), "dup: mount");
+  CHECK(put_file("/a.sav", g_fix[0], g_fix_len[0]) && put_file("/b.sav", g_fix[1], g_fix_len[1]),
+        "dup: copy fixtures");
+  uint32_t ca0 = crc_of("/a.sav", NULL), cb0 = crc_of("/b.sav", NULL);
+  for (int commit = 0; commit < 2; commit++) {
+    uint32_t c0 = g_sf_read_full_calls;
+    SfStatus st = side_b ? sf_trade_multi("/a.sav", ok, "/b.sav", dup, 3, commit, true, g_work, NULL)
+                         : sf_trade_multi("/a.sav", dup, "/b.sav", ok, 3, commit, true, g_work, NULL);
+    CHECK(st == SF_ERR_DUP, "dup side %d commit %d: status %d != SF_ERR_DUP", side_b, commit, (int)st);
+    CHECK(g_sf_read_full_calls == c0, "dup side %d: guard read a file", side_b);
+  }
+  CHECK(crc_of("/a.sav", NULL) == ca0 && crc_of("/b.sav", NULL) == cb0, "dup side %d changed a file", side_b);
+  CHECK(!exists("/a.sav.bak") && !exists("/b.sav.bak") && !exists("/a.sav.tmp") && !exists("/b.sav.tmp"),
+        "dup side %d left a .bak/.tmp", side_b);
+  f_mount(0, "", 0);
+  rd_free();
+}
+
 int main(void) {
   const char* dir = getenv("PLS_FIXTURES");
   const char* req = getenv("PLS_SF_REQUIRE");
@@ -130,6 +154,8 @@ int main(void) {
   run_n(1, GOLDEN_N1_A, GOLDEN_N1_B);
   run_n(3, GOLDEN_N3_A, GOLDEN_N3_B);
   run_n(6, GOLDEN_N6_A, GOLDEN_N6_B);
+  run_dup(0);
+  run_dup(1);
   if (g_fail) { printf("host_sf: %d FAILED\n", g_fail); return 1; }
   printf("host_sf: all passed\n");
   return 0;
