@@ -10,15 +10,20 @@
  * flies right), side 1 is "side 2" (save B, flies left).
  *
  * The path math, the frame counts and the artless orb are pure C (compiled with -DTP_HOST
- * by tests/host_tanim_test.c); tanim_cross itself is GBA-only and is not linked until L6.
+ * by tests/host_tanim_test.c); tanim_cross itself is GBA-only; it compiles but gc-sections drops it until L6 wires a caller (0 B ROM).
  * No DMA anywhere in this file (memcpy32 only).
  */
 #define TANIM_MAX_PAIRS 6
 #define TANIM_T_END     256   /* path parameter t runs 0..TANIM_T_END */
 #define TANIM_SPR       32    /* sprite edge in px (32x32, 16 tiles)  */
 
-/* Frames the animation takes: 96 normal, 32 while R is held. */
+/* Frames the animation takes: 96 normal, 32 while R is held. Progress is counted in 96ths:
+ * tanim_advance adds 1 (normal) or 3 (fast) per frame, clamped to TANIM_P_END, and
+ * tanim_t_of maps progress to the path parameter t (0..TANIM_T_END). */
+#define TANIM_P_END 96
 int tanim_frames(bool fast);
+int tanim_advance(int p, bool fast);
+int tanim_t_of(int p);
 
 /* Lane geometry for n pairs: centre y of lane i, and the half height of the vertical swing
  * the two movers of a pair make when they pass each other (swing bands never overlap). */

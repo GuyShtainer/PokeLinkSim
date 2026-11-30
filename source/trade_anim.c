@@ -16,6 +16,18 @@
 
 int tanim_frames(bool fast) { return fast ? FRAMES_FAST : FRAMES_NORMAL; }
 
+int tanim_advance(int p, bool fast) {
+  assert(p >= 0 && p <= TANIM_P_END);
+  p += fast ? TANIM_P_END / FRAMES_FAST : TANIM_P_END / FRAMES_NORMAL;
+  assert(p > 0);
+  return p > TANIM_P_END ? TANIM_P_END : p;
+}
+
+int tanim_t_of(int p) {
+  assert(p >= 0 && p <= TANIM_P_END);
+  return p * TANIM_T_END / TANIM_P_END;
+}
+
 static int lane_pitch(int n) {
   assert(n >= 1 && n <= TANIM_MAX_PAIRS);
   int p = Y_AREA / n;
@@ -97,6 +109,8 @@ void tanim_orb_pal(int set, uint16_t out[16]) {
 #define MOVERS_MAX   (2 * TANIM_MAX_PAIRS)
 
 static void tag_draw(int x, int y, uint16_t species) {
+  assert(y >= 0 && y + 8 <= 160);
+  assert(x >= 0 && x + 28 <= 240);
   char t[4]; const char* nm = gen3_species_name(species);
   int i = 0; for (; i < 3 && nm[i]; i++) t[i] = nm[i];
   t[i] = 0;
@@ -107,8 +121,15 @@ static void tag_draw(int x, int y, uint16_t species) {
 /* tags under the lane ends: end = false the departure column, true the arrival column */
 static void tags_draw(const uint16_t spA[], const uint16_t spB[], int n, const uint8_t used_orb[], bool end) {
   assert(n >= 1 && n <= TANIM_MAX_PAIRS);
+  assert(used_orb != 0);
   for (int i = 0; i < n; i++) {
     int y = tanim_lane_y(i, n) + 13;
+    if (end) {                                      /* wipe the departure tags first */
+      ui_fill_rect(X_LEFT + 4, y, 24, 8, UI_BG);
+      ui_fill_rect(X_RIGHT + 4, y, 24, 8, UI_BG);
+    } else if (n >= 4) {
+      continue;                                     /* lane tags would sit under the next lane's orb */
+    }
     if (used_orb[2 * i])     tag_draw(end ? X_RIGHT : X_LEFT,  y, spA[i]);
     if (used_orb[2 * i + 1]) tag_draw(end ? X_LEFT  : X_RIGHT, y, spB[i]);
   }
@@ -133,12 +154,16 @@ static int mover_upload(int k, uint16_t sp, bool art, uint8_t* orb) {
 }
 
 static void place(int k, int tile_bank, int x, int y) {
+  assert(k >= 0 && k < MOVERS_MAX);
+  assert(tile_bank >= 0 && tile_bank < 16);
   obj_set_attr(&oam_mem[k], ATTR0_SQUARE | ATTR0_4BPP | ATTR0_Y(y & 0xFF),
                ATTR1_SIZE_32 | ATTR1_X(x & 0x1FF),
                ATTR2_ID(ANIM_TILE0 + 16 * k) | ATTR2_PALBANK(tile_bank) | ATTR2_PRIO(0));
 }
 
 static void frame_set(int n, const uint8_t bank[], int t) {
+  assert(n >= 1 && n <= TANIM_MAX_PAIRS);
+  assert(t >= 0 && t <= TANIM_T_END);
   for (int i = 0; i < n; i++)
     for (int s = 0; s < 2; s++) {
       int x, y;
@@ -153,6 +178,7 @@ void tanim_cross(const uint16_t spA[], const uint16_t spB[], int n, bool art, bo
   assert(n >= 1 && n <= TANIM_MAX_PAIRS);
   assert((REG_DISPCNT & DCNT_OBJ) == 0);            /* caller ran boxoam_exit */
   if (n < 1 || n > TANIM_MAX_PAIRS) return;
+  oam_init(oam_mem, 128);                           /* hides all 128, whatever box_oam left behind */
   art = art && romart_status() == RA_OK;
 
   uint8_t bank[MOVERS_MAX], orb[MOVERS_MAX];
@@ -172,13 +198,11 @@ void tanim_cross(const uint16_t spA[], const uint16_t spB[], int n, bool art, bo
   REG_BG2CNT = (REG_BG2CNT & ~3) | 3;               /* sprites above the bitmap */
   frame_set(n, bank, 0);
   REG_DISPCNT |= DCNT_OBJ | DCNT_OBJ_1D;
-  int t = 0;
-  for (int guard = 0; guard < TANIM_T_END && t < TANIM_T_END; guard++) {
+  int p = 0;                                        /* progress in 96ths: 96 frames normal */
+  for (int guard = 0; guard < TANIM_P_END && p < TANIM_P_END; guard++) {
     VBlankIntrWait(); key_poll();
-    int f = tanim_frames(key_is_down(KEY_R) != 0);
-    int step = (TANIM_T_END + f - 1) / f;
-    t += step;
-    frame_set(n, bank, t > TANIM_T_END ? TANIM_T_END : t);
+    p = tanim_advance(p, key_is_down(KEY_R) != 0);
+    frame_set(n, bank, tanim_t_of(p));
   }
   VBlankIntrWait();
   for (int k = 0; k < 2 * n; k++) obj_hide(&oam_mem[k]);

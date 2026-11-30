@@ -46,6 +46,13 @@ static void test_path(void) {
     }
   }
   CHECK(tanim_frames(true) < tanim_frames(false), "fast has fewer frames");
+  for (int fast = 0; fast < 2; fast++) {
+    int p = 0, fr = 0;
+    while (p < TANIM_P_END && fr < 1000) { p = tanim_advance(p, fast != 0); fr++; }
+    CHECK(fr == tanim_frames(fast != 0), "loop frame count matches tanim_frames");
+    CHECK(tanim_t_of(p) == TANIM_T_END && tanim_t_of(0) == 0, "progress maps to 0..T_END");
+  }
+  CHECK(tanim_frames(false) == 96 && tanim_frames(true) == 32, "96 normal, 32 fast");
   int x, y; tanim_pos(0, 0, 1, -50, &x, &y); CHECK(x == 8, "t below 0 clamps");
   tanim_pos(0, 0, 1, 9999, &x, &y); CHECK(x == 200, "t above end clamps");
 }
