@@ -5,13 +5,11 @@
  */
 #include <tonc.h>
 #include <assert.h>
-#include "artbuf.h"
 #include "rom_art.h"
 #include "rom_mon.h"          /* ROM_MON_PALS */
 #include "art_draw.h"
 
 #define FRAME_BYTES 512
-static uint8_t* s_pre = 0;             /* the AB_ANIM arena while art_prefetch2 holds two valid frames */
 
 /* "Not chosen" look (same luma + 62% dim as ui_icon32_grey / boxoam grey_px). */
 static uint16_t dim_px(uint16_t p) {
@@ -70,39 +68,4 @@ bool art_icon16(int x, int y, uint16_t species, bool egg, AdMode m) {
   assert(m == AD_NORMAL || m == AD_GREY);
   assert(romart_status() >= RA_NONE && romart_status() <= RA_UNSUPPORTED);
   return art_icon(x, y, species, egg, 16, m);
-}
-
-/* arena layout: [0,512) frame A, [512,1024) frame B, [1024] bank A, [1025] bank B */
-bool art_prefetch2(uint16_t spA, uint16_t spB) {
-  assert(2 * FRAME_BYTES + 2 <= ARTBUF_BYTES);      /* two frames + two bank bytes fit the arena */
-  s_pre = 0;
-  uint8_t* ar = artbuf_take(AB_ANIM);
-  if (!ar) return false;
-  uint16_t sp[2] = { spA, spB };
-  for (int k = 0; k < 2; k++) {
-    int bank;
-    if (!romart_icon_frame(sp[k], false, &bank)) { artbuf_give(AB_ANIM); return false; }
-    for (int i = 0; i < FRAME_BYTES; i++) ar[k * FRAME_BYTES + i] = romart_stage()[i];
-    assert(bank >= 0 && bank < ROM_MON_PALS);
-    ar[2 * FRAME_BYTES + k] = (uint8_t)bank;
-  }
-  assert(artbuf_holder() == AB_ANIM);
-  s_pre = ar;
-  return true;
-}
-
-bool art_icon32_prefetched(int which, int x, int y) {
-  assert(which == 0 || which == 1);
-  if (!s_pre || artbuf_holder() != AB_ANIM || (which != 0 && which != 1)) return false;
-  const uint8_t* ar = s_pre;
-  assert(ar[2 * FRAME_BYTES + which] < ROM_MON_PALS);
-  assert(s_pre != 0);
-  draw_frame(ar + which * FRAME_BYTES, romart_icon_pals() + ar[2 * FRAME_BYTES + which] * 16, x, y, 32, AD_NORMAL);
-  return true;
-}
-
-void art_prefetch_drop(void) {
-  s_pre = 0;
-  if (artbuf_holder() == AB_ANIM) artbuf_give(AB_ANIM);
-  assert(s_pre == 0 && artbuf_holder() != AB_ANIM);
 }

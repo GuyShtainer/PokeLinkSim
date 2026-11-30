@@ -16,11 +16,4 @@ typedef enum { AD_NORMAL, AD_GREY } AdMode;
 bool art_icon32(int x, int y, uint16_t species, bool egg, AdMode m);
 bool art_icon16(int x, int y, uint16_t species, bool egg, AdMode m);
 
-/* The trade animation redraws two icons every frame: read both once (arena owner AB_ANIM),
- * draw them from RAM, release. which = 0 / 1 = spA / spB. A refused arena or a failed read
- * returns false and the animation draws its tags. */
-bool art_prefetch2(uint16_t spA, uint16_t spB);
-bool art_icon32_prefetched(int which, int x, int y);
-void art_prefetch_drop(void);
-
 #endif /* ART_DRAW_H */
