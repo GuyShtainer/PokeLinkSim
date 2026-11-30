@@ -12,7 +12,7 @@
  * The 6x5 grid of 32x32 box icons and the cursor hand are GBA OBJ sprites; the GPU
  * composites them above the Mode-3 BG2 bitmap (wallpaper / panel / banner / footer)
  * for free every frame, so the idle "bob" is a near-free in-vblank OAM nudge and the
- * 2-frame pose animation is a DMA tile swap. OBJ is enabled only between
+ * 2-frame pose animation is a CPU tile exchange (no DMA). OBJ is enabled only between
  * boxoam_enter()/boxoam_exit(); every other screen stays pure Mode 3.
  *
  * OBJ-VRAM is halved in bitmap modes (only tile ids 512..1023 usable): 30 icons x
@@ -28,7 +28,7 @@ void boxoam_suspend(void);                     /* OBJ off without touching OAM (
 void boxoam_resume(void);
 void boxoam_load_box(const PkMon box[30]);     /* upload+lay out the 30 icons (species 0 = empty)    */
 void boxoam_set_bob(int dy);                   /* uniform 0/1 px idle bob (call from vblank)         */
-void boxoam_set_frame(int frame);              /* swap to bob frame 0/1 (call from vblank)           */
+bool boxoam_set_frame(int frame);              /* hand pose + every icon to pose 0/1 (call right after vsync); true = pose-capable */
 void boxoam_cursor(int cur, bool on_title);    /* place/show the cursor hand over cell `cur`         */
 void boxoam_marks(const bool picked[30]);      /* show a "picked" mark on each selected cell (<=6)   */
 void boxoam_badges(const uint8_t order[30]);   /* trade pick badges (OBJ, above the icons): order[s] 1..8, 0 none */
