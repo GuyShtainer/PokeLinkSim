@@ -105,3 +105,4 @@ docs/progress.html
 *.vram
 *.oam
 *.pal
+/cart-check-0/
