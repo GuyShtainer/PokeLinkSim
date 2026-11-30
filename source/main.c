@@ -1959,6 +1959,7 @@ static bool trade_pick_one(int side, const TradeLoc* edit_loc, TradeLoc* out_loc
   assert(out_loc && out_sp && out_lv);
   if (!tp_load_side(&c, side, edit_loc)) return false;
   boxoam_enter();
+  boxview_trade_forget();
   tp_load_box(&c);
   int done = 0, tick = 0, frame = 0, bob = 0;
   tp_render(&c, TP_D_GRID);
@@ -1975,6 +1976,7 @@ static bool trade_pick_one(int side, const TradeLoc* edit_loc, TradeLoc* out_loc
     if (dirty) { tp_render(&c, dirty); if (act == TA_LOAD_BOX) { tick = 0; } }
   }
   boxoam_exit();
+  boxview_trade_forget();
   if (done != 1 || c.st.n != 1) return false;
   *out_loc = c.st.locs[0];
   *out_sp = c.st.sp[0];

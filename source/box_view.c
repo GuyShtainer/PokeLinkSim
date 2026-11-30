@@ -13,7 +13,9 @@
 #include "ui.h"
 #include "data_tables.h"   /* pk_species_name / pk_item_name / pk_national_no */
 #include "box_oam.h"       /* boxoam_cell_blit */
-#include "rom_art.h"       /* romart_wallpaper_draw */
+#include "rom_art.h"
+#include "pls_summary.h"  /* pls_portrait_fetch */
+#include "artbuf.h"       /* romart_wallpaper_draw */
 
 /* filled rectangle helper (tonc m3_rect fills [l,r)x[t,b)) */
 static void fill_rect(int x, int y, int w, int h, u16 c) { m3_rect(x, y, x + w, y + h, c); }
@@ -171,17 +173,18 @@ static int pair_break(const char* s) {
   return -1;
 }
 
-/* The side-1 pairing line at y92; wraps to a second line (y101) when it would not fit. */
-static void draw_pair(const char* label) {
+/* The side-1 pairing line at y0; wraps to a second line (y0+9) when it would not fit. */
+static void draw_pair(const char* label, int y0) {
   assert(label && label[0]);
+  assert(y0 >= 12 && y0 + 9 <= 152);
   int at = (ui_ptext_w(label) > 68) ? pair_break(label) : -1;
-  if (at < 0) { ui_ptext_fit(4, 92, 68, UI_TITLE, label); return; }
+  if (at < 0) { ui_ptext_fit(4, y0, 68, UI_TITLE, label); return; }
   char head[16];
   int n = at < (int)sizeof head - 1 ? at : (int)sizeof head - 1;
   memcpy(head, label, (size_t)n);
   head[n] = 0;
-  ui_ptext_fit(4, 92, 68, UI_TITLE, head);
-  ui_ptext_fit(4, 101, 68, UI_TITLE, label + at + 1);
+  ui_ptext_fit(4, y0, 68, UI_TITLE, head);
+  ui_ptext_fit(4, y0 + 9, 68, UI_TITLE, label + at + 1);
 }
 
 /* adapted from PokeDNA pdna_box.c draw_tab L378: active reads bright, inactive dim; widths
@@ -212,29 +215,77 @@ void boxview_tabs(int focus, const char* done_label, bool ready) {
   boxview_tab_done(focus == 1, done_label, ready);
 }
 
+/* The hovered mon's portrait cache: one ROM read per hover change, never per redraw. The pixels
+ * stay in the AB_PORTRAIT arena (held soft, so a wallpaper/prefs take may steal it); the key is what
+ * the picture depends on (species, personality, shiny), and artbuf_epoch proves nobody re-took the
+ * arena since. Failed fetches are remembered for the same mon so an idle redraw never re-reads. */
+static struct { uint32_t pid; uint32_t epoch; uint16_t sp; uint8_t shiny, state; } s_pf;   /* state 0 none,1 ok,2 failed */
+
+static const u16* trade_portrait(const PkMon* p) {
+  assert(p != NULL);
+  if (p->isEgg || p->isBadEgg || p->species == 0) return NULL;
+  uint8_t sh = p->isShiny ? 1 : 0;
+  if (s_pf.state && s_pf.pid == p->personality && s_pf.sp == p->species && s_pf.shiny == sh) {
+    if (s_pf.state == 2) return NULL;
+    const u16* c = (const u16*)(const void*)artbuf_cached(AB_PORTRAIT);
+    if (c && artbuf_epoch == s_pf.epoch) return c;
+  }
+  const u16* spr = pls_portrait_fetch(p, false);
+  s_pf.pid = p->personality; s_pf.sp = p->species; s_pf.shiny = sh;
+  s_pf.state = spr ? 1 : 2;
+  if (spr) { artbuf_soft(AB_PORTRAIT); s_pf.epoch = artbuf_epoch; }
+  return spr;
+}
+
+void boxview_trade_forget(void) {
+  s_pf.state = 0;
+  pls_portrait_release();
+}
+
+static void blit_portrait(int x, int y, const u16* spr) {
+  assert(spr != NULL);
+  assert(x >= 0 && y >= 0 && x + 64 <= 240 && y + 64 <= 160);
+  for (int j = 0; j < 64; j++)
+    for (int i = 0; i < 64; i++) {
+      u16 px = spr[j * 64 + i];
+      if (px & 0x8000) m3_plot(x + i, y + j, (u16)(px & 0x7FFF));
+    }
+}
+
 void boxview_trade_panel(const PkMon* p, int icon_slot, const char* owner, int order,
                          const char* pair_label) {
   assert(order >= 0 && order <= 8);
   assert(icon_slot >= -1 && icon_slot < BV_COLS * BV_ROWS);
+  const bool has = p && p->species != 0;
+  const u16* spr = has ? trade_portrait(p) : NULL;   /* the SD read happens here, before any drawing */
   ui_panel(0, 12, BV_PANEL_W, 148, UI_PANEL, UI_BORDER);
   char hdr[20]; ui_truncate(hdr, owner ? owner : "", 12);
   ui_ptext_fit(4, 14, 68, UI_TITLE, hdr);
-  draw_checker(5, 24, 66, 34, RGB15(23, 23, 25), RGB15(28, 28, 30));
-  m3_frame(4, 23, 71, 59, UI_BORDER);
-  if (!p || p->species == 0) { ui_ptext(22, 38, UI_DIM, "(empty)"); return; }
-  panel_icon(icon_slot, 22, 25, false);
+  draw_checker(5, 24, 66, 66, RGB15(23, 23, 25), RGB15(28, 28, 30));
+  m3_frame(4, 23, 71, 90, UI_BORDER);
+  if (!has) { ui_ptext(22, 53, UI_DIM, "(empty)"); return; }
+  if (spr) blit_portrait(6, 25, spr);
+  else panel_icon(icon_slot, 22, 41, false);
 
   bool egg = p->isEgg || p->isBadEgg;
-  ui_ptext_fit(4, 60, 68, UI_TEXT, egg ? "EGG" : (p->nickname[0] ? p->nickname : pk_species_name(p->species)));
   char buf[24]; int n = 0;
+  if (!egg) {
+    siprintf(buf, "No.%u", (unsigned)pk_national_no(p->species));
+    ui_ptext(4, 92, UI_DIRCLR, buf);
+    if (p->isShiny) ui_ptext(56, 92, UI_WARN, "*");
+  }
+  const char* sp = pk_species_name(p->species);
+  ui_ptext_fit(4, 102, 68, UI_TEXT, egg ? "EGG" : (p->nickname[0] ? p->nickname : sp));
   buf[n++] = 'L'; buf[n++] = 'v';
   n += siprintf(buf + n, "%u", (unsigned)p->level);
   if (p->gender == 0 || p->gender == 1) { buf[n++] = ' '; buf[n++] = p->gender == 0 ? 'M' : 'F'; }
   if (order > 0) n += siprintf(buf + n, " #%d", order);
   buf[n] = 0;
-  ui_ptext_fit(4, 70, 68, order > 0 ? UI_OK : UI_TEXT, buf);
-  ui_ptext_fit(4, 80, 68, UI_DIM, p->heldItem ? pk_item_name(p->heldItem) : "-");
-  if (pair_label && pair_label[0]) draw_pair(pair_label);
+  ui_ptext_fit(4, 112, 68, order > 0 ? UI_OK : UI_TEXT, buf);
+  if (!egg) ui_ptext_fit(4, 122, 68, UI_DIM, sp);
+  if (p->heldItem) ui_ptext_fit(2, 132, 72, UI_TEXT, pk_item_name(p->heldItem));
+  else ui_ptext(4, 132, UI_DIM, "-");
+  if (pair_label && pair_label[0]) draw_pair(pair_label, 142);
 }
 
 /* adapted from PokeDNA pdna_main.c app_mon_menu render L6438-6460 (x138, 100 wide; rows 13 px;

@@ -2,6 +2,7 @@
 #define PLS_SUMMARY_H
 
 #include <stdint.h>
+#include <stdbool.h>
 #include "gen3_mon.h"
 #include "pls_nav.h"   /* PlsGetFn, pls_nav_next */
 
@@ -23,6 +24,12 @@ void pls_inspect_icon(const PkMon* p, PlsIconFn icon, void* ctx);
  * last for the mon on screen when it is entered. */
 /* PlsGetFn is declared in pls_nav.h. */
 void pls_inspect_nav(PlsGetFn get, void* ctx, int idx, int count, PlsIconFn icon, void* ictx);
+
+/* The ROM battle sprite (64x64 RGB15, bit 15 = opaque) for `p` in the AB_PORTRAIT arena, or NULL
+ * (no ROM / egg / no sprite / arena busy). One SD read pass per call: callers cache by mon. The
+ * release gives the arena back and forgets the opened ROM table (call at picker entry/exit). */
+const uint16_t* pls_portrait_fetch(const PkMon* p, bool back);
+void pls_portrait_release(void);
 
 /* Gen-3 origin-game id -> name (verbatim from PokeDNA pdna_edit.c). */
 const char* pk_metgame_name(uint8_t g);
