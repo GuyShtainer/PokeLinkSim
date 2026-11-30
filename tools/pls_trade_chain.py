@@ -15,6 +15,9 @@ Steps (comma separated):
   %name       dump VRAM (96 KiB), OAM (1 KiB), palette (1 KiB) to DIR/name.{vram,oam,pal}
   n:KEY       a bare tap: key down for the hold frames, up, NO settle and NO quiesce (so `until:` still sees
               the first frame of what the key started)
+  !knob:NAME=VAL  set a VsdImage fault field from now on (protect, fail_all_writes, fail_write_in, fail_at,
+                  lie_after, lie_writes, fail_reads_after, fail_read_at; anything else is a RunnerError)
+  peek32:SYM+OFF:NAME  write the u32 at SYM+OFF as 8 hex digits to DIR/NAME.txt
   until:SYM>=VAL:MAXF   run one frame at a time until the u16 at symbol SYM is >= VAL (RunnerError after MAXF frames)
 Every step appends a line "idx step frames tx" to DIR/trace.txt (and stdout): a caption is a
 claim about pixels, so look at each PNG, not at this trace alone.
@@ -40,6 +43,10 @@ CARD_DIR = Path.home() / ".cache" / "pokelinksim-vsd"
 GAMES = ("Emerald", "Ruby", "Sapphire", "FireRed", "LeafGreen")
 CARDS = (("card", "card-evo", "card-rom", "card-noanim")
          + tuple(f"card-rom-{g}{sfx}" for g in GAMES for sfx in ("", "-noanim")))
+KNOB_RE = re.compile(r"^!knob:([a-z_]+)=(-?\d+|true|false)$")
+KNOBS = ("protect", "fail_all_writes", "fail_write_in", "fail_at", "lie_after", "lie_writes",
+         "fail_reads_after", "fail_read_at")
+PEEK_RE = re.compile(r"^peek32:([A-Za-z_]\w*)\+(\d+):(\w+)$")
 UNTILZ_RE = re.compile(r"^untilz:([A-Za-z_]\w*):(\d+)$")   # run until the u8 at SYM is 0 (pls-509: pose-phase align)
 UNTIL_RE = re.compile(r"^until:([A-Za-z_]\w*)>=(\w+):(\d+)$")
 DUMP_REGIONS = (("vram", 0x06000000, 0x18000), ("oam", 0x07000000, 0x400), ("pal", 0x05000000, 0x400))
@@ -77,8 +84,8 @@ def spaced(steps: str, gap: int = 20, wscale: int = 1) -> str:
 # anim=0 cards (the pose beat and portrait are frame-driven). `%box` / `%sum` are the dumps compared.
 E1_STEPS = ("w240,DOWN,A,w120,DOWN,A,w30,DOWN,A,w30,START,w30,A,w120,L,w60,L,w60,L,w90,w60,untilz:s_pose:200,until:s_pose>=1:200,w4,@box,%box,"
             "SELECT,w120,w60,@sum,%sum")
-# Settings, Art ROM row (UP,UP from Style wraps About, Art ROM), then A for the info box.
-SETTINGS_STEPS = "w240,DOWN,DOWN,A,w60,UP,w20,UP,w60,@settings,A,w60,@settings_info"
+# Settings, Art ROM row (UP,UP,UP from Style wraps About, Fuse, Art ROM: 12 rows since F3b), then A for the info box.
+SETTINGS_STEPS = "w240,DOWN,DOWN,A,w60,UP,w20,UP,w20,UP,w60,@settings,A,w60,@settings_info"
 # The crossing (anim on): the BASELINE_STEPS prefix to APPROVE, spaced, then wait for t >= 128 and dump it.
 # pls-509: each hover now fetches a portrait (SD ~15 frames, fused fewer), so the pose-beat phase at a pick differs
 # between SD and fused; align both runs on a fresh pose flip before each pick.
@@ -120,6 +127,17 @@ def run_until0(runner: Runner, sym: str, maxf: int) -> None:
         raise RunnerError(f"untilz: {sym} never reached 0 in {maxf} frames")
 
 
+def set_knob(runner: Runner, step: str) -> None:
+    """`!knob:NAME=VAL`: sets one fault field of the virtual card from this step on (RunnerError on a typo)."""
+    m = KNOB_RE.match(step)
+    if not m or m.group(1) not in KNOBS:
+        raise RunnerError(f"unknown knob step {step!r} (known: {', '.join(KNOBS)})")
+    val = m.group(2)
+    cur = getattr(runner.server.image, m.group(1))
+    setattr(runner.server.image, m.group(1),
+            (val == "true") if isinstance(cur, bool) else int(val))
+
+
 def run_steps(runner: Runner, steps: str, out: Path) -> list[str]:
     """Runs `steps` on `runner`, writing shots under `out`; returns the trace lines."""
     out.mkdir(parents=True, exist_ok=True)
@@ -141,6 +159,13 @@ def run_steps(runner: Runner, steps: str, out: Path) -> list[str]:
             run_until0(runner, untilz.group(1), int(untilz.group(2)))
         elif until:
             run_until(runner, until.group(1), int(until.group(2), 0), int(until.group(3)))
+        elif step.startswith("peek32:"):
+            pk = PEEK_RE.match(step)
+            if not pk:
+                raise RunnerError(f"bad peek32 step {step!r}")
+            (out / f"{pk.group(3)}.txt").write_text(f"{runner.peek_u32(pk.group(1), int(pk.group(2))):08x}\n")
+        elif step.startswith("!knob:"):
+            set_knob(runner, step)
         elif step == "!readfail":
             runner.server.image.fail_reads_after = 0
         elif step == "!readok":
