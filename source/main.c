@@ -108,7 +108,6 @@ static u8      EWRAM_BSS g_save[G3_SAVE_FILE_SIZE];
 static u8      EWRAM_BSS g_sb1[G3_SAVEBLOCK1_BYTES];
 static BrEntry EWRAM_BSS g_entries[BR_MAX];
 static int     g_nentries = 0;
-static PkMon   EWRAM_BSS s_prev_mon;   /* ONE scratch mon for the trade-preview party decode */
 static uint32_t s_scan_gen = 0;      /* +1 per directory scan: g_entries was rewritten */
 static char    EWRAM_BSS g_cwd[PATH_MAX];
 static int     g_trade_mode = 0;   /* browse accepts ANY Gen-3 save (incl. FRLG) */
@@ -282,18 +281,9 @@ static bool fill_save_preview(BrEntry* e, const char* fname, u32 sz) {
     e->tid_public = info.tid_public;
     e->tid_secret = info.tid_secret;
     copy_trunc(e->trainer, info.trainer_name, sizeof(e->trainer));
-    e->party_n = 0;
-    TradeLayout L;
-    if (trade_layout(tg, &L)) {            /* party at the game's own SB1 offsets (FRLG != RSE) */
-      int cnt = g_sb1[L.party_count_off];
-      if (cnt > 6) cnt = 6;
-      for (int i = 0; i < cnt; i++) {
-        if (!pk_decode_mon(g_sb1 + L.party_off + i * 100, true, &s_prev_mon) || !s_prev_mon.species) continue;
-        e->pspecies[e->party_n] = s_prev_mon.species;
-        e->plevel[e->party_n]   = s_prev_mon.level;
-        e->party_n++;
-      }
-    }
+    uint8_t plv[6];
+    e->party_n = (u8)trade_preview_party(tg, g_sb1, e->pspecies, plv);   /* game-correct offsets */
+    for (int i = 0; i < e->party_n; i++) e->plevel[i] = plv[i];
     return true;
   }
 
@@ -378,19 +368,11 @@ static int browse_scan_kind(BrKind kind) {
 static int browse_scan(void) { return browse_scan_kind(BR_SAV); }
 
 #ifndef PLS_TURBO
-#define ENTRIES_CANARY 0x5A5AC3C3u
+_Static_assert(sizeof(BrEntry) % 4 == 0, "the canary word must land 4-byte aligned in g_entries");
 uint8_t* app_entries_tail(uint32_t need) {
-  uint32_t room = (uint32_t)(BR_MAX - g_nentries) * (uint32_t)sizeof(BrEntry);
-  if (need + 4u > room) return NULL;
-  uint32_t c = ENTRIES_CANARY;
-  memcpy((uint8_t*)&g_entries[BR_MAX] - 4, &c, 4);
-  return (uint8_t*)&g_entries[g_nentries];
+  return ab_borrow((uint8_t*)g_entries, (uint32_t)sizeof(BrEntry), (uint32_t)g_nentries, BR_MAX, s_scan_gen, need);
 }
-bool app_entries_canary_ok(void) {
-  uint32_t c;
-  memcpy(&c, (uint8_t*)&g_entries[BR_MAX] - 4, 4);
-  return c == ENTRIES_CANARY;
-}
+bool app_entries_canary_ok(void) { return ab_canary_ok((const uint8_t*)g_entries, s_scan_gen); }
 #else
 uint8_t* app_entries_tail(uint32_t need) { (void)need; return NULL; }
 bool app_entries_canary_ok(void) { return true; }
@@ -1446,27 +1428,44 @@ static bool s_s1_dirty[2];
 typedef struct {
   int         sel, top;
   bool        has[2];
-  bool        list_dirty, head_dirty, foot_dirty;
+  bool        list_dirty, head_dirty, foot_dirty, border_dirty;
   const char* warn;               /* inline footer warning until the next key, else NULL */
 } S1State;
 
-/* 16x16 icon with a ROM, else its 3-char tag in the proportional face (8 px text overlaps at the
- * 19 px slot stride). */
-static void s1_mon16(int x, int y, uint16_t species, u16 ink) {
-  if (art_icon16(x, y, species, false, AD_NORMAL)) return;
-  char t[4]; const char* n = gen3_species_name(species);
-  int i = 0; for (; i < 3 && n[i]; i++) t[i] = n[i]; t[i] = 0;
-  ui_ptext_fit(x, y + 4, 18, ink, t);
+/* One strip cell (3x2 grid, 38 px pitch): the 16x16 icon with a ROM, else the 3-letter tag in the
+ * proportional face; the level sits right-aligned in the cell. Eggs read EGG, bad eggs "?". */
+static void s1_cell(int x, int y, uint16_t sp, uint8_t lv, u16 ink) {
+  assert(x >= 0 && y >= 0);
+  char t[4];
+  bool special = (sp == TRADE_PV_EGG || sp == TRADE_PV_BAD);
+  if (special || !art_icon16(x, y, sp, false, AD_NORMAL)) {
+    if (sp == TRADE_PV_EGG)      { t[0] = 'E'; t[1] = 'G'; t[2] = 'G'; t[3] = 0; }
+    else if (sp == TRADE_PV_BAD) { t[0] = '?'; t[1] = 0; }
+    else {
+      const char* n = gen3_species_name(sp);
+      int i = 0; for (; i < 3 && n[i]; i++) t[i] = n[i];
+      t[i] = 0;
+    }
+    ui_ptext(x, y + 4, ink, t);
+  }
+  if (sp != TRADE_PV_EGG) {
+    char l[6]; siprintf(l, "%d", lv);
+    ui_ptext_right(x + 36, y + 4, UI_DIM, l);
+  }
+}
+
+static u16 s1_border(const S1State* st, int sd) {
+  return (!st->has[sd] && (sd == 0 || st->has[0])) ? UI_TITLE : UI_BORDER;
 }
 
 /* One game box (side = 0 at LP_X, 1 at RP_X). e == NULL: the empty slot. */
-static void render_trade_panel(int px, int py, const BrEntry* e, const char* label, bool active) {
+static void render_trade_panel(int px, int py, const BrEntry* e, const char* label, u16 border) {
   assert(px == LP_X || px == RP_X);
-  assert(py >= BP_Y && py + 60 <= BP_Y + BP_H);
+  assert(py >= BP_Y && py + 70 <= BP_Y + BP_H);
   int side = (px == RP_X) ? 1 : 0;
-  char line[40], nb[40];
+  char line[40];
   const int mw = BP_W - 6;
-  ui_panel(px, py, BP_W, BP_H, UI_PANEL, active ? UI_TITLE : UI_BORDER);
+  ui_panel(px, py, BP_W, BP_H, UI_PANEL, border);
   if (!e) {
     siprintf(line, "GAME %d: A = pick", side + 1);
     ui_ptext_fit(px + 3, py + 2, mw, UI_DIM, line);
@@ -1476,18 +1475,20 @@ static void render_trade_panel(int px, int py, const BrEntry* e, const char* lab
   ui_ptext_fit(px + 3, py + 2, mw, UI_TITLE, line);
   ui_ptext_fit(px + 3, py + 11, mw, UI_OK, label);
   int nshow = e->party_n > 6 ? 6 : e->party_n;
-  for (int i = 0; i < nshow; i++) {
-    s1_mon16(px + 2 + i * 19, py + 22, e->pspecies[i], (i & 1) ? UI_SAVECLR : UI_TEXT);
-    siprintf(line, "%d", e->plevel[i]);
-    ui_ptext_fit(px + 2 + i * 19, py + 38, 18, UI_DIM, line);
-  }
+  for (int i = 0; i < nshow; i++)
+    s1_cell(px + 2 + 38 * (i % 3), py + 21 + 16 * (i / 3), e->pspecies[i], e->plevel[i],
+            (i & 1) ? UI_SAVECLR : UI_TEXT);
   if (nshow == 0) ui_ptext_fit(px + 3, py + 22, mw, UI_DIM, "(no team)");
-  ui_truncate(nb, e->name, 18);
-  ui_ptext_fit(px + 3, py + 52, mw, UI_OK, nb);
+  char l1[19]; int a = 0;                       /* the file name over two lines of 18 */
+  for (; a < 18 && e->name[a]; a++) l1[a] = e->name[a];
+  l1[a] = 0;
+  ui_ptext_fit(px + 3, py + 54, mw, UI_OK, l1);
+  if (e->name[a]) ui_ptext_fit(px + 3, py + 62, mw, UI_OK, e->name + a);
 }
 
 static void s1_render_list(const S1State* st) {
-  char line[48], nbuf[40];
+  assert(st);
+  char line[48], nbuf[40], lab[24];
   int rows = br_rows();
   ui_fill_rect(0, LIST_BOX_Y, 240, BP_Y - LIST_BOX_Y, UI_BG);
   ui_panel(0, LIST_BOX_Y, 240, LIST_BOX_H, UI_PANEL, UI_BORDER);
@@ -1498,30 +1499,60 @@ static void s1_render_list(const S1State* st) {
     u16 ink;
     if (!e) { siprintf(line, " [..] up"); ink = UI_WARN; }
     else if (e->is_dir) { ui_truncate(nbuf, e->name, 21); siprintf(line, " %-21s   DIR", nbuf); ink = UI_DIRCLR; }
-    else { ui_truncate(nbuf, e->name, 15); siprintf(line, " %-15s %-7s %s", nbuf, e->trainer, trade_tag(e)); ink = UI_SAVECLR; }
+    else {   /* 1 + 10 + 1 + 7 + 1 + 9 = 29 cols: the game name is the box's own label, never cut */
+      ui_truncate(nbuf, e->name, 10);
+      ui_truncate(lab, tl_game_label(e->tgame, e->name), 9);
+      siprintf(line, " %-10s %-7s %s", nbuf, e->trainer, lab);
+      ink = UI_SAVECLR;
+    }
     ui_text_sel(3, LROW0_Y + r * LROW_H, 234, row == st->sel, ink, line);
   }
   if (g_nentries == 0) ui_text(40, LROW0_Y + 2 * LROW_H, UI_DIM, "No Gen-3 saves here");
 }
 
+/* The folder keeps its TAIL ("~" in front when cut), so a deep path still names where you are. */
+static void s1_cwd_tail(char* out, int maxw) {
+  const char* p = g_cwd;
+  assert(out && maxw > 8);
+  out[0] = 0;
+  if (ui_ptext_w(p) > maxw) {
+    char tmp[PATH_MAX + 2];
+    int len = (int)strlen(p);
+    for (int i = 1; i < len; i++) {              /* bounded by the path length */
+      siprintf(tmp, "~%s", p + i);
+      if (ui_ptext_w(tmp) <= maxw) { strcpy(out, tmp); return; }
+    }
+    strcpy(out, "~");
+    return;
+  }
+  strcpy(out, p);
+}
+
+static void s1_render_head(const S1State* st) {
+  char cw[PATH_MAX + 2];
+  BrEntry* e = br_entry(st->sel);
+  ui_fill_rect(0, HDR_Y, 240, LIST_BOX_Y, UI_BG);
+  s1_cwd_tail(cw, 62);
+  ui_ptext(2, HDR_Y + 1, UI_TITLE, cw);
+  /* the highlighted row's FULL name (the list column is cut at 10) */
+  ui_ptext_fit(68, HDR_Y + 1, 170, e ? (e->is_dir ? UI_DIRCLR : UI_SAVECLR) : UI_WARN, e ? e->name : "..");
+}
+
 static void s1_render(S1State* st, const BrEntry* eA, const BrEntry* eB) {
   assert(st);
-  char line[48], hdr[40];
-  if (st->head_dirty) {
-    ui_fill_rect(0, HDR_Y, 240, LIST_BOX_Y, UI_BG);
-    siprintf(line, "TRADE: pick 2 games  %s", g_cwd);
-    ui_truncate(hdr, line, 29);
-    ui_text(2, HDR_Y, UI_TITLE, hdr);
-    st->head_dirty = false;
-  }
+  assert(eA && eB);
+  if (st->head_dirty) { s1_render_head(st); st->head_dirty = false; }
   if (st->list_dirty) { s1_render_list(st); st->list_dirty = false; }
   for (int sd = 0; sd < 2; sd++) {
-    if (!s_s1_dirty[sd]) continue;
     const BrEntry* e = st->has[sd] ? (sd ? eB : eA) : NULL;
-    render_trade_panel(sd ? RP_X : LP_X, BP_Y, e, e ? tl_game_label(e->tgame, e->name) : "",
-                       !st->has[sd] && (sd == 0 || st->has[0]));
-    s_s1_dirty[sd] = false;
+    if (s_s1_dirty[sd]) {
+      render_trade_panel(sd ? RP_X : LP_X, BP_Y, e, e ? tl_game_label(e->tgame, e->name) : "", s1_border(st, sd));
+      s_s1_dirty[sd] = false;
+    } else if (st->border_dirty) {   /* only the highlight moved: recolour the frame, 0 SD reads */
+      ui_panel_frame(sd ? RP_X : LP_X, BP_Y, BP_W, BP_H, s1_border(st, sd));
+    }
   }
+  st->border_dirty = false;
   if (st->foot_dirty) {
     ui_fill_rect(0, FOOT_Y, 240, 160 - FOOT_Y, UI_BG);
     if (st->warn) ui_text(2, FOOT_Y, UI_WARN, st->warn);
@@ -1530,18 +1561,27 @@ static void s1_render(S1State* st, const BrEntry* eA, const BrEntry* eB) {
   }
 }
 
-/* Folder moves: rescan, cursor to row 0, remember the folder, repaint header + list + both boxes. */
+/* Folder moves: rescan, cursor to row 0, remember the folder, repaint everything (the scan's
+ * "Scanning..." message cleared the whole screen, footer included). A failed scan goes back up. */
 static void s1_rescan(S1State* st) {
-  browse_scan();
+  assert(st);
+  if (browse_scan() < 0) {
+    path_up();
+    (void)browse_scan();           /* the parent was readable a moment ago; a second failure leaves it empty */
+    st->warn = "Cannot read folder";
+  }
   st->sel = 0; st->top = 0;
   persist_cwd();
-  st->list_dirty = st->head_dirty = true;
+  st->list_dirty = st->head_dirty = st->foot_dirty = st->border_dirty = true;
   s_s1_dirty[0] = s_s1_dirty[1] = true;
 }
 
 /* A: enter a dir / "..", fill the next free slot, or (both set, on a save row) approve.
  * Returns true when the chooser is approved. */
 static bool s1_press_a(S1State* st, char* pathA, BrEntry* eA, char* pathB, BrEntry* eB) {
+  assert(st && pathA && pathB);
+  assert(eA && eB);
+  assert(st->sel >= 0 && st->sel < br_rows());
   BrEntry* e = br_entry(st->sel);
   if (!e) { if (!at_root()) { path_up(); s1_rescan(st); } return false; }
   if (e->is_dir) {
@@ -1552,27 +1592,31 @@ static bool s1_press_a(S1State* st, char* pathA, BrEntry* eA, char* pathB, BrEnt
   if (st->has[0] && st->has[1]) return true;
   char full[PATH_MAX];
   if (!path_join(g_cwd, e->name, full)) return false;
-  if (st->has[0] && strcmp(pathA, full) == 0) { st->warn = "Same save - pick another"; st->foot_dirty = true; return false; }
+  if (st->has[0] && trade_path_same(pathA, full)) { st->warn = "Same save - pick another"; st->foot_dirty = true; return false; }
   int sd = st->has[0] ? 1 : 0;
   strcpy(sd ? pathB : pathA, full);
   *(sd ? eB : eA) = *e;
   st->has[sd] = true;
-  s_s1_dirty[sd] = true;
-  s_s1_dirty[1 - sd] = true;              /* the "next slot" highlight moves */
+  s_s1_dirty[sd] = true;                  /* the filled box repaints; the other only moves its highlight */
+  st->border_dirty = true;
   return false;
 }
 
 /* B: undo GAME 2, else GAME 1, else up a folder; false = exit (root, nothing picked). */
 static bool s1_press_b(S1State* st) {
-  if (st->has[1]) { st->has[1] = false; s_s1_dirty[0] = s_s1_dirty[1] = true; return true; }
-  if (st->has[0]) { st->has[0] = false; s_s1_dirty[0] = s_s1_dirty[1] = true; return true; }
+  assert(st);
+  assert(st->sel >= 0);
+  int sd = st->has[1] ? 1 : (st->has[0] ? 0 : -1);
+  if (sd >= 0) { st->has[sd] = false; s_s1_dirty[sd] = true; st->border_dirty = true; return true; }
   if (at_root()) return false;
   path_up(); s1_rescan(st);
   return true;
 }
 
 static void s1_move(S1State* st, u16 mv, u16 hit) {
+  assert(st);
   int rows = br_rows();
+  assert(st->sel >= 0);
   if (!rows) return;
   if (mv & KEY_DOWN)        st->sel = (st->sel + 1) % rows;
   else if (mv & KEY_UP)     st->sel = (st->sel == 0) ? rows - 1 : st->sel - 1;
@@ -1581,13 +1625,14 @@ static void s1_move(S1State* st, u16 mv, u16 hit) {
   else if (hit & KEY_L)     st->sel = 0;
   else if (hit & KEY_R)     st->sel = rows - 1;
   st->list_dirty = true;
+  st->head_dirty = true;
 }
 
 /* S1: choose both games. Fills pathA/eA and pathB/eB (by value); false = the user left. */
 static bool trade_choose_games(char* pathA, BrEntry* eA, char* pathB, BrEntry* eB) {
   assert(pathA && pathB && eA && eB);
   if (browse_scan() < 0) halt_msg("Cannot read SD");
-  S1State st = { 0, 0, { false, false }, true, true, true, NULL };
+  S1State st = { 0, 0, { false, false }, true, true, true, true, NULL };
   ui_clear();
   s_s1_dirty[0] = s_s1_dirty[1] = true;
   while (1) {
@@ -1962,7 +2007,7 @@ static void run_trade_flow(void) {
             trade_pick_list(1, pathB, &eB, locsB, spB, &nB, nA, spA, nA);
   g_trade_mode = 0;
   if (!ok) return;
-  if (strcmp(pathA, pathB) == 0) {
+  if (trade_path_same(pathA, pathB)) {
     show_msg("Pick two DIFFERENT saves", NULL); ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
     return;
   }
@@ -2468,6 +2513,7 @@ int main(void) {
   if (config_get_last_dir(last_dir, sizeof(last_dir)) &&
       last_dir[0] == '/' && dir_exists(last_dir)) {
     strcpy(g_cwd, last_dir);
+    for (int n = (int)strlen(g_cwd); n > 1 && g_cwd[n - 1] == '/'; n--) g_cwd[n - 1] = 0;   /* no trailing '/' */
     log_line("restored last dir: %s", g_cwd);
   }
 

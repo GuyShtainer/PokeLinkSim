@@ -98,8 +98,7 @@ static inline u16 col_scale(u16 c, int num, int den) {   /* darken: each ch * nu
 }
 
 /* ---- panels ------------------------------------------------------------- */
-void ui_panel(int x, int y, int w, int h, u16 fill, u16 border) {
-  m3_rect(x, y, x + w, y + h, fill);
+void ui_panel_frame(int x, int y, int w, int h, u16 border) {
   switch (g_style) {
     case ST_CARTRIDGE:                                   /* double frame: gold + inner */
       m3_frame(x, y, x + w - 1, y + h - 1, g_theme.gold);
@@ -117,6 +116,11 @@ void ui_panel(int x, int y, int w, int h, u16 fill, u16 border) {
       m3_frame(x, y, x + w - 1, y + h - 1, border);
       break;
   }
+}
+
+void ui_panel(int x, int y, int w, int h, u16 fill, u16 border) {
+  m3_rect(x, y, x + w, y + h, fill);
+  ui_panel_frame(x, y, w, h, border);
 }
 
 void ui_hline(int x, int y, int w, u16 color) {
