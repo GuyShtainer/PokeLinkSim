@@ -14,6 +14,7 @@ static int put_str(char* b, int n, int cap, const char* s) {
   assert(b && s && n >= 0 && n < cap);
   while (*s && n < cap - 1) b[n++] = *s++;
   b[n] = 0;
+  assert(n >= 0 && n < cap);
   return n;
 }
 /* put_str capped at m characters of s. */
@@ -21,6 +22,7 @@ static int put_str_n(char* b, int n, int cap, const char* s, int m) {
   assert(b && s && n >= 0 && n < cap && m >= 0);
   while (*s && m > 0 && n < cap - 1) { b[n++] = *s++; m--; }
   b[n] = 0;
+  assert(n >= 0 && n < cap);
   return n;
 }
 static int ndig(int v) {
@@ -36,6 +38,7 @@ static int put_int(char* b, int n, int cap, int v) {
   do { t[k++] = (char)('0' + v % 10); v /= 10; } while (v && k < 7);
   while (k && n < cap - 1) b[n++] = t[--k];
   b[n] = 0;
+  assert(n >= 0 && n < cap && k >= 0);
   return n;
 }
 
@@ -136,7 +139,7 @@ static void label_body(const TradeList* l, int i, char* b, int n) {
 }
 
 void tl_row_label(const TradeList* l, int i, char out[32]) {
-  assert(l && out);
+  assert(l && out && l->n >= 0 && l->n <= TL_MAX);
   out[0] = 0;
   if (i < 0 || i >= l->n) return;
   int n = put_int(out, 0, 32, i + 1);
