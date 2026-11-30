@@ -1,12 +1,14 @@
 /*
  * Game-faithful paged Pokemon summary (VIEW-ONLY) for PokeLinkSim. A port of
- * PokeDNA's pdna_summary cards with the edit / portrait-animation / front-sprite /
- * type-icon scaffolding stripped: the portrait is the 32x32 Mode-3 icon (text tag
- * when art-free), types are shown as text, and there is no edit mode. Pure Mode-3
- * (no OBJ); callers with the box OBJ layer up suspend it around this.
+ * PokeDNA's pdna_summary cards, view side only (no edit mode, no reroll row, no Deoxys
+ * forme, no GB-origin stamp): 9 cards, previous/next-mon navigation, and the 64x64 battle
+ * sprite out of the user's own ROM, animated by species family and flipped front/back with
+ * SELECT. Without a ROM (or when the sprite cannot be read) the portrait is the 32x32 icon
+ * the caller supplies, exactly as before. Pure Mode-3 (no OBJ); callers with the box OBJ
+ * layer up suspend it around this.
  *
  *   cards: 0 INFO  1 SKILLS  2 IVs  3 EVs  4 BATTLE MOVES  5 CONTEST MOVES
- *          6 ORIGIN  7 CONDITION
+ *          6 ORIGIN  7 CONDITION  8 RIBBONS
  */
 #include <tonc.h>
 #include <stdio.h>
@@ -19,13 +21,60 @@
 #include "gen3_box.h"      /* pk_resolve (caller already resolves; included for completeness) */
 #include "data_tables.h"
 #include "art_draw.h"      /* art_icon32: the registered ROM's icon (NULL path) */
+#include "artbuf.h"
+#include "rom_art.h"
+#include "rom_sprite.h"
+#include "mon_anim.h"
+#include "app_config.h"
 
-#define NCARDS 8
+#define NCARDS 9
+#define INFO_W 138          /* card column: x 98..236 */
 
 #define C_HDR  UI_TITLE
 #define C_KEY  UI_DIRCLR
 #define C_VAL  UI_TEXT
 #define C_HOT  UI_WARN
+
+/* ---- verbatim from PokeDNA @ce6b63d4 (one tools/port_check.sh row each) ------------------ */
+#define GC_CATEGORY_COUNT 5   /* gen3_contest.h: Cool/Beauty/Cute/Smart/Tough */
+static inline uint8_t gc_ribbon_get(uint32_t ribbons, int category) {   /* 0..4, clamped */
+  if (category < 0 || category >= GC_CATEGORY_COUNT) return 0;
+  return (uint8_t)((ribbons >> (category * 3)) & 0x7u);
+}
+/* Gen-3 origin-game id -> name. */
+const char* pk_metgame_name(uint8_t g) {
+  switch (g) {
+    case 1: return "Sapphire"; case 2: return "Ruby";   case 3: return "Emerald";
+    case 4: return "FireRed";  case 5: return "LeafGreen"; case 15: return "Colo/XD";
+    default: return "?";
+  }
+}
+/* sine LUT scaled to +/-64 over a 16-step period */
+static const signed char SIN16[16] = { 0, 24, 45, 59, 64, 59, 45, 24, 0, -24, -45, -59, -64, -59, -45, -24 };
+static int isin(int i) { return SIN16[i & 15]; }
+
+#define ENT 24                          /* entrance length (frames); after it, a gentle float */
+/* The species' Emerald front-animation family as a procedural pose over frame t:
+ * wx/sy = drawn width/height (64 = natural), dx/dy = pixel offset. Plays once, then
+ * settles to a uniform idle float — matching the real game's intro-then-static. */
+static void portrait_params(int fam, int t, int* wx, int* sy, int* dx, int* dy) {
+  *wx = 64; *sy = 64; *dx = 0; *dy = 0;
+  if (t >= ENT) { *dy = isin((t - ENT) >> 1) / 32; return; }      /* idle float ~ +/-2 px */
+  int dk = (ENT - t) * 64 / ENT;                                   /* decay 64..~2 */
+  switch (fam) {
+    case 0: { int s = (isin(t * 2 + 12) * 12 * dk) >> 12; *sy = 64 + s; *wx = 64 - s / 2; } break;   /* squish & bounce */
+    case 1: { int s = (isin(t * 2 + 12) * 14 * dk) >> 12; *sy = 64 - s; *wx = 64 + s / 2; } break;   /* stretch (tall first) */
+    case 2: { *dy = (isin(t * 3) * 5 * dk) >> 12; } break;                                            /* v-shake */
+    case 3: { *dx = (isin(t * 3) * 6 * dk) >> 12; } break;                                            /* h-shake */
+    case 4: { int g = (dk * 18) >> 6; *wx = 64 - g; *sy = 64 - g; *dx = (isin(t * 3) * 3) >> 6; } break; /* grow + vibrate */
+    case 5: { int s = (isin(t * 2) * 14 * dk) >> 12; *wx = 64 - s; *sy = 64 - s; } break;             /* shrink-grow pulse */
+    case 6: { *dy = -((dk * 14) >> 6); } break;                                                       /* v-slide (down into place) */
+    case 7: { *dx = -((dk * 16) >> 6); } break;                                                       /* h-slide in */
+    case 8: { int h = (isin(t * 4) * 10 * dk) >> 12; *dy = -(h < 0 ? -h : h); } break;                /* jumps (hops up) */
+    default:{ *dx = (isin(t * 2) * 8 * dk) >> 12; int s = (isin(t * 2 + 4) * 5 * dk) >> 12; *sy = 64 + s; } break; /* wobble (rotate approx) */
+  }
+}
+/* ---- end of the verbatim block ----------------------------------------------------------- */
 
 /* display order HP/Atk/Def/SpA/SpD/Spe via named constants (PokeLinkSim's enum order
  * is HP,ATK,DEF,SPE,SPA,SPD -- use the constants, never raw indices). */
@@ -69,12 +118,45 @@ static int text_wrap(int x, int y, int cols, u16 ink, const char* s) {
   return y;
 }
 
-/* "FIRE" or "FIRE/FLYING" into out. */
-static void type_str(const PkMon* p, char* out, int cap) {
-  (void)cap;   /* type names are <=8 chars; "%.10s/%.10s" caps the dual case at 21 */
+/* ---- type tags: coloured text chips (the species' types, the moves' types) ---- */
+static u16 type_col(uint8_t t) {
+  /* r,g,b (0..31) per type: Normal Fight Flying Poison Ground Rock Bug Ghost Steel ??? Fire
+   * Water Grass Electr Psychc Ice Dragon Dark */
+  static const uint8_t TC[18][3] = {
+    {14,14,11},{22,7,5},{14,14,24},{18,6,18},{22,18,8},{17,15,8},{14,17,5},{11,8,15},{16,16,18},
+    {10,12,12},{26,12,4},{8,12,24},{9,19,6},{24,20,3},{26,8,14},{11,20,20},{10,6,26},{10,8,7} };
+  assert(sizeof TC / sizeof TC[0] == 18);
+  const uint8_t* c = TC[t < 18 ? t : 9];
+  return RGB15(c[0], c[1], c[2]);
+}
+static void type_chip(int x, int y, int w, uint8_t t) {
+  assert(w >= 8);
+  ui_name_chip(x, y, w, 10, type_col(t), RGB15(31, 31, 31), pk_type_name(t));
+}
+/* the species' one or two type chips; first at (x,y) */
+static void type_chips(int x, int y, int w, int gap, const PkMon* p) {
+  assert(p);
   uint8_t t1 = pk_species_type1(p->species), t2 = pk_species_type2(p->species);
-  if (t1 == t2) siprintf(out, "%.10s", pk_type_name(t1));
-  else          siprintf(out, "%.10s/%.10s", pk_type_name(t1), pk_type_name(t2));
+  type_chip(x, y, w, t1);
+  if (t2 != t1) type_chip(x + w + gap, y, w, t2);
+}
+
+/* Met-location region (PokeDNA gen3_places.c g3_region_of, constants from L39 up): 0 Hoenn
+ * 1 Kanto 2 Sevii 3 special marker, -1 for the 214..252 hole (a hacked record). */
+static int region_of(uint16_t loc) {
+  enum { HOENN_END = 87, KANTO_END = 142, SEVII_END = 196, EX_LO = 197, EX_HI = 212,
+         LOC_NONE = 213, LOC_EGG = 253, LOC_FATEFUL = 255 };
+  assert(KANTO_END > HOENN_END && SEVII_END > KANTO_END);
+  if (loc <= HOENN_END) return 0;
+  if (loc <= KANTO_END) return 1;
+  if (loc <= SEVII_END) return 2;
+  if (loc >= EX_LO && loc <= EX_HI) return 0;
+  if (loc == LOC_NONE || (loc >= LOC_EGG && loc <= LOC_FATEFUL)) return 3;
+  return -1;
+}
+static const char* region_name(int r) {
+  static const char* const RN[4] = { "Hoenn", "Kanto", "Sevii Isles", "Special" };
+  return (r >= 0 && r < 4) ? RN[r] : "?";
 }
 
 static void summary_bg(void) {
@@ -82,26 +164,35 @@ static void summary_bg(void) {
     fill_rect(0, b * 10, UI_SCR_W, 10, RGB15(6 - b / 5, 11 - b / 3, 22 - b / 2));
 }
 
-/* Icon source for the current pls_inspect_icon() call (NULL = art_icon32, the registered ROM). */
+/* Icon source for the current pls_inspect_nav() call (NULL = art_icon32, the registered ROM). */
 static PlsIconFn s_icon_fn = NULL;
 static void*     s_icon_ctx = NULL;
 
-/* shared portrait column (all cards): framed icon, dex no, name, Lv + sex, species,
- * type text, egg/shiny/pokerus tag. */
-static void draw_left(const PkMon* p) {
-  ui_panel(0, 11, 92, 139, RGB15(4, 7, 16), UI_BORDER);
-  m3_frame(11, 13, 80, 78, UI_BORDER);
-  for (int yy = 14; yy <= 77; yy++) {
-    int t = yy - 14; if (t > 63) t = 63;
-    fill_rect(12, yy, 68, 1, RGB15(16 - t * 6 / 63, 22 - t * 6 / 63, 30 - t * 4 / 63));
-  }
+/* What the 64x64 portrait window shows this repaint. */
+typedef enum { PM_ICON = 0,    /* the 32x32 icon (icon_fn or art_icon32)            */
+               PM_SPRITE,      /* the ROM battle sprite, RGB15 in the AB_PORTRAIT arena */
+               PM_NOART } PortraitMode;  /* "(no art)": SELECT pressed, no ROM sprite */
+
+/* gradient behind the portrait, row yy in 14..77 */
+static u16 portrait_bg(int yy) {
+  int t = yy - 14; if (t > 63) t = 63; if (t < 0) t = 0;
+  return RGB15(16 - t * 6 / 63, 22 - t * 6 / 63, 30 - t * 4 / 63);
+}
+
+/* shared portrait column (all cards): framed portrait window, dex no, name, Lv + sex,
+ * species, type chips, egg/shiny/pokerus tag. */
+static void draw_left(const PkMon* p, PortraitMode pm) {
   assert(p);
   assert(s_icon_fn != NULL || s_icon_ctx == NULL);
-  if (s_icon_fn) {
-    s_icon_fn(30, 30, s_icon_ctx);               /* caller draws (e.g. from OBJ VRAM, or the text tag) */
-  } else {
-    if (!art_icon32(30, 30, p->species, p->isEgg || p->isBadEgg, AD_NORMAL))
+  ui_panel(0, 11, 92, 139, RGB15(4, 7, 16), UI_BORDER);
+  m3_frame(11, 13, 80, 78, UI_BORDER);
+  for (int yy = 14; yy <= 77; yy++) fill_rect(12, yy, 68, 1, portrait_bg(yy));
+  if (pm == PM_ICON) {
+    if (s_icon_fn) s_icon_fn(30, 30, s_icon_ctx);   /* caller draws (e.g. from OBJ VRAM, or the text tag) */
+    else if (!art_icon32(30, 30, p->species, p->isEgg || p->isBadEgg, AD_NORMAL))
       ui_text(28, 42, UI_DIM, "(no art)");
+  } else if (pm == PM_NOART) {
+    ui_text(28, 42, UI_DIM, "(no art)");
   }
   if (p->isShiny) ui_text(70, 16, C_HOT, "*");
 
@@ -118,8 +209,7 @@ static void draw_left(const PkMon* p) {
   ui_text(6 + (int)strlen(buf) * 8 + 4, 104, gender_col(p->gender), gender_sym(p->gender));
   char sp[24]; ui_truncate(sp, pk_species_name(p->species), 11);
   ui_text(6, 114, C_KEY, sp);
-  char ts[24]; type_str(p, ts, sizeof ts); ui_truncate(ts, ts, 11);
-  ui_text(6, 124, UI_DIM, ts);
+  type_chips(6, 124, 38, 2, p);
 
   if (p->isBadEgg)     ui_text(6, 138, UI_WARN, "BAD EGG");
   else if (p->isEgg)   ui_text(6, 138, C_HOT, "EGG");
@@ -128,17 +218,26 @@ static void draw_left(const PkMon* p) {
 
 static void card_info(const PkMon* p) {
   int x = 98, y = 28; char b[48];
-  ui_text(x, y, C_KEY, "Name"); { char nm[24]; ui_truncate(nm, p->nickname[0] ? p->nickname : "-", 11); ui_text(x + 44, y, C_VAL, nm); } y += 10;
+  if (p->isEgg && !p->isBadEgg) {        /* an egg stores its hatch counter in friendship */
+    siprintf(b, "~%u steps to hatch", (unsigned)(p->friendship * 256));
+    ui_ptext_fit(x, y, INFO_W, C_HOT, b); y += 9;
+    siprintf(b, "%u egg cycle%s left", (unsigned)p->friendship, p->friendship == 1 ? "" : "s");
+    ui_ptext_fit(x, y, INFO_W, UI_DIM, b); y += 10;
+  }
+  ui_text(x, y, C_KEY, "Name"); { char nm[24]; ui_truncate(nm, p->nickname[0] ? p->nickname : "-", 11); ui_text(x + 44, y, C_VAL, nm); } y += 9;
   ui_text(x, y, C_KEY, "OT"); ui_text(x + 44, y, C_VAL, p->otName); y += 9;
-  siprintf(b, "TID %05u", (unsigned)(p->otId & 0xFFFF)); ui_text(x, y, UI_DIM, b); y += 11;
-  { char ts[24]; type_str(p, ts, sizeof ts); ui_text(x, y, C_KEY, "Type"); ui_text(x + 44, y, C_VAL, ts); } y += 11;
+  siprintf(b, "TID %05u", (unsigned)(p->otId & 0xFFFF)); ui_text(x, y, UI_DIM, b); y += 9;
+  ui_text(x, y, C_KEY, "Type"); type_chips(x + 44, y - 1, 44, 4, p); y += 12;
   uint16_t ab = pk_species_ability(p->species, p->abilityNum);
   ui_text(x, y, C_KEY, "Ability"); ui_text(x + 44, y, C_VAL, pk_ability_name(ab)); y += 9;
-  y = text_wrap(x + 2, y, 17, UI_DIM, pk_ability_desc(ab)); y += 2;
-  ui_text(x, y, C_KEY, "Nature"); ui_text(x + 44, y, C_HOT, pk_nature_name(p->nature)); y += 10;
-  ui_text(x, y, C_KEY, "Shiny"); ui_text(x + 44, y, p->isShiny ? UI_OK : C_VAL, p->isShiny ? "Yes" : "No"); y += 11;
-  siprintf(b, "Met Lv%u %s", (unsigned)p->metLevel, pk_location_name(p->metLocation));
-  { char mb[40]; ui_truncate(mb, b, 17); ui_text(x, y, UI_DIM, mb); }
+  if (!p->isEgg) { y = text_wrap(x + 2, y, 17, UI_DIM, pk_ability_desc(ab)); y += 1; }
+  ui_text(x, y, C_KEY, "Nature"); ui_text(x + 44, y, C_HOT, pk_nature_name(p->nature)); y += 9;
+  ui_text(x, y, C_KEY, "Shiny"); ui_text(x + 44, y, p->isShiny ? UI_OK : C_VAL, p->isShiny ? "Yes" : "No"); y += 10;
+  if (y > 142) y = 142;                  /* clamp the position, never skip the row (footer at 152) */
+  /* Met level 0 is how Gen 3 records "came out of an egg" (retail prints a hatch sentence). */
+  if (p->metLevel == 0 && !p->isEgg) siprintf(b, "Hatched %s", pk_location_name(p->metLocation));
+  else                               siprintf(b, "Met Lv%u %s", (unsigned)p->metLevel, pk_location_name(p->metLocation));
+  ui_ptext_fit(x, y, INFO_W, UI_DIM, b);
 }
 
 static void card_skills(const PkMon* p) {
@@ -158,12 +257,13 @@ static void card_skills(const PkMon* p) {
   uint8_t gr = pk_species_growth(p->species);
   uint32_t exp = p->experience;
   siprintf(b, "EXP %lu", (unsigned long)exp); ui_text(x, y, C_KEY, b); y += 9;
-  if (p->level >= 100) { ui_text(x, y, C_VAL, "At Lv100 (max)"); }
-  else {
-    uint32_t nxt = pk_exp_for_level(gr, (uint8_t)(p->level + 1));
-    siprintf(b, "Lv%u +%lu", (unsigned)(p->level + 1), (unsigned long)(nxt > exp ? nxt - exp : 0));
-    ui_text(x, y, C_VAL, b);
-  }
+  if (p->level >= 100) { ui_text(x, y, C_VAL, "At Lv100 (max)"); return; }
+  uint32_t nxt = pk_exp_for_level(gr, (uint8_t)(p->level + 1));
+  siprintf(b, "Lv%u +%lu", (unsigned)(p->level + 1), (unsigned long)(nxt > exp ? nxt - exp : 0));
+  ui_text(x, y, C_VAL, b); y += 9;
+  uint32_t top = pk_exp_for_level(gr, 100);
+  siprintf(b, "Lv100 +%lu", (unsigned long)(top > exp ? top - exp : 0));
+  ui_text(x, y, UI_DIM, b);
 }
 
 static void card_spread(const PkMon* p, bool ev) {
@@ -194,10 +294,12 @@ static void card_moves(const PkMon* p, bool contest) {
     char nm[24]; ui_truncate(nm, pk_move_name(mv), 13);
     ui_text(x, y, C_VAL, nm);
     if (!contest) {
-      uint8_t base = pk_move_pp(mv);
-      uint8_t maxpp = (uint8_t)(base + base / 5 * ((p->ppBonuses >> (i * 2)) & 3));
-      siprintf(b, "%s  PP%u/%u", pk_type_name(pk_move_type(mv)), (unsigned)p->pp[i], (unsigned)maxpp);
-      ui_text(x + 6, y + UI_ROW_H, UI_DIM, b);
+      uint8_t base = pk_move_pp(mv), ups = (uint8_t)((p->ppBonuses >> (i * 2)) & 3);
+      uint8_t maxpp = (uint8_t)(base + base / 5 * ups);
+      type_chip(x + 4, y + 9, 46, pk_move_type(mv));
+      if (ups) siprintf(b, "PP %u/%u  +%u", (unsigned)p->pp[i], (unsigned)maxpp, (unsigned)ups);
+      else     siprintf(b, "PP %u/%u", (unsigned)p->pp[i], (unsigned)maxpp);
+      ui_ptext_fit(x + 56, y + 10, 238 - (x + 56), UI_DIM, b);
     } else {
       ui_text(x + 6, y + UI_ROW_H, C_HOT, pk_contest_name(pk_move_contest(mv)));
     }
@@ -207,12 +309,17 @@ static void card_moves(const PkMon* p, bool contest) {
 
 static void card_origin(const PkMon* p) {
   int x = 98, y = 28; char b[48];
-  ui_text(x, y, C_KEY, "Ball"); { char bl[24]; ui_truncate(bl, pk_item_name(p->pokeball), 10); ui_text(x + 60, y, C_VAL, bl); } y += 11;
-  ui_text(x, y, C_KEY, "Met Lv"); siprintf(b, "%u", (unsigned)p->metLevel); ui_text(x + 60, y, C_VAL, b); y += 11;
-  ui_text(x, y, C_KEY, "Loc"); { char lb[24]; ui_truncate(lb, pk_location_name(p->metLocation), 10); ui_text(x + 60, y, C_VAL, lb); } y += 14;
-  siprintf(b, "OT %s", p->otName); { char ob[40]; ui_truncate(ob, b, 17); ui_text(x, y, UI_DIM, ob); } y += 9;
-  siprintf(b, "TID %05u SID %05u", (unsigned)(p->otId & 0xFFFF), (unsigned)(p->otId >> 16));
-  { char tb[40]; ui_truncate(tb, b, 17); ui_text(x, y, UI_DIM, tb); } y += 11;
+  ui_text(x, y, C_KEY, "Ball"); { char bl[24]; ui_truncate(bl, pk_item_name(p->pokeball), 10); ui_text(x + 60, y, C_VAL, bl); } y += 10;
+  ui_text(x, y, C_KEY, "Met Lv"); siprintf(b, "%u", (unsigned)p->metLevel); ui_text(x + 60, y, C_VAL, b);
+  if (p->metLevel == 0 && !p->isEgg) ui_ptext(x + 80, y, UI_OK, "hatched");
+  y += 10;
+  { int r = region_of(p->metLocation);
+    ui_text(x, y, C_KEY, "Region"); ui_ptext_fit(x + 60, y, INFO_W - 60, r < 0 ? UI_WARN : C_VAL, region_name(r)); } y += 10;
+  ui_text(x, y, C_KEY, "Loc"); ui_ptext_fit(x + 60, y, INFO_W - 60, C_VAL, pk_location_name(p->metLocation)); y += 10;
+  ui_text(x, y, C_KEY, "Origin"); ui_text(x + 60, y, C_HOT, pk_metgame_name(p->metGame)); y += 13;
+  siprintf(b, "OT %s", p->otName); ui_ptext_fit(x, y, INFO_W, UI_DIM, b); y += 9;
+  siprintf(b, "TID %05u", (unsigned)(p->otId & 0xFFFF)); ui_text(x, y, UI_DIM, b); y += 9;
+  siprintf(b, "SID %05u", (unsigned)(p->otId >> 16));    ui_text(x, y, UI_DIM, b); y += 10;
   if (p->pokerus) ui_text(x, y, UI_WARN, "Pokerus");
 }
 
@@ -230,16 +337,39 @@ static void card_condition(const PkMon* p) {
   ui_text(x, y, UI_DIM, "Sheen = Pokeblocks fed");
 }
 
+/* CONTEST RIBBON card: the highest rank WON per category (not the condition stats). */
+static void card_ribbons(const PkMon* p) {
+  static const char* const CTL[5] = { "Cool", "Beauty", "Cute", "Smart", "Tough" };
+  static const char* const RN[5]  = { "None", "Normal", "Super", "Hyper", "Master" };
+  assert(GC_CATEGORY_COUNT == 5);
+  int x = 98, y = 28;
+  for (int i = 0; i < 5; i++) {
+    int v = gc_ribbon_get(p->ribbons, i);
+    if (v > 4) v = 4;
+    ui_text(x, y, C_KEY, CTL[i]);
+    ui_text(x + 60, y, v ? C_VAL : UI_DIM, RN[v]);
+    y += 12;
+  }
+  y += 4;
+  ui_text(x, y, UI_DIM, "Highest rank won");
+}
+
 static const char* CARD_TITLE[NCARDS] = {
-  "POKEMON INFO", "SKILLS", "IVs", "EVs", "BATTLE MOVES", "CONTEST MOVES", "ORIGIN / MET", "CONDITION"
+  "POKEMON INFO", "SKILLS", "IVs", "EVs", "BATTLE MOVES", "CONTEST MOVES", "ORIGIN / MET", "CONDITION",
+  "RIBBONS"
 };
 
-static void render_card(const PkMon* p, int card) {
+/* One screen's navigation context: mon `idx` of `count`, `multi` = Up/Down are live. */
+typedef struct { int idx, count; bool multi; } NavPos;
+
+static void render_card(const PkMon* p, int card, PortraitMode pm, const NavPos* np) {
+  assert(card >= 0 && card < NCARDS);
   summary_bg();
-  ui_text(4, 2, UI_DIM, "VIEW");
+  if (np->multi) { char nb[24]; siprintf(nb, "VIEW %d/%d", np->idx + 1, np->count); ui_text(4, 2, UI_DIM, nb); }
+  else ui_text(4, 2, UI_DIM, "VIEW");
   draw_dots(150, 2, NCARDS, card);
   ui_hline(0, 10, UI_SCR_W, UI_BORDER);
-  draw_left(p);
+  draw_left(p, pm);
   ui_text(98, 14, C_HDR, CARD_TITLE[card]);
   ui_hline(98, 24, 100, UI_TITLE);
   switch (card) {
@@ -251,25 +381,139 @@ static void render_card(const PkMon* p, int card) {
     case 5: card_moves(p, true);   break;
     case 6: card_origin(p);        break;
     case 7: card_condition(p);     break;
+    default: card_ribbons(p);      break;
   }
-  ui_text(2, 152, UI_DIM, "L/R card   B back");
+  ui_ptext(2, 153, UI_DIM, np->multi ? "L/R card   U/D mon   SELECT front/back   B back"
+                                      : "L/R card   SELECT front/back   B back");
 }
 
-void pls_inspect_icon(const PkMon* p, PlsIconFn icon, void* ctx) {
-  assert(icon != NULL || ctx == NULL);               /* a context only travels with a callback */
-  assert(s_icon_fn == NULL);                         /* not re-entrant */
-  if (!p || p->species == 0) return;
-  s_icon_fn = icon; s_icon_ctx = ctx;
-  int card = 0; bool dirty = true;
-  while (1) {
-    if (dirty) { render_card(p, card); dirty = false; }
-    s_vsync();
-    u16 hit = key_hit(KEY_LEFT | KEY_RIGHT | KEY_B | KEY_SELECT);
-    if (!hit) continue;
-    if (hit & (KEY_B | KEY_SELECT)) { s_icon_fn = NULL; s_icon_ctx = NULL; return; }
-    else if (hit & KEY_LEFT)  { card = (card + NCARDS - 1) % NCARDS; dirty = true; }
-    else if (hit & KEY_RIGHT) { card = (card + 1) % NCARDS; dirty = true; }
+/* ---- the animated 64x64 portrait ---------------------------------------------------------- */
+/* Redraw the portrait at pose (wx,sy,dx,dy) iff it changed. Composes each scanline of the
+ * frame interior (x 12..79, y 14..77) -- gradient plus the 64x64 sprite squashed to `sy` /
+ * widened to `wx`, anchored at the feet (y 78), centred at x 46 -- into a line buffer and
+ * writes it to VRAM in one pass with memcpy32 (CPU, never DMA: no DMA in the idle tick).
+ * Adapted from PokeDNA pdna_summary.c portrait_redraw (L1093-1160) @ce6b63d4, 64x64 art only. */
+static u16 __attribute__((aligned(4))) s_pline[68];
+static void portrait_redraw(const u16* spr, bool shiny, int wx, int sy, int dx, int dy, int* lastkey) {
+  assert(spr != NULL && lastkey != NULL);
+  assert(((uintptr_t)s_pline & 3u) == 0);
+  int key = (wx & 0xFF) | ((sy & 0xFF) << 8) | (((dx + 64) & 0xFF) << 16) | (((dy + 64) & 0xFF) << 24);
+  if (key == *lastkey) return;
+  *lastkey = key;
+  int iw = wx < 1 ? 1 : wx, ih = sy < 1 ? 1 : sy;
+  int x0 = 46 - iw / 2 + dx, baseline = 78 + dy, top = baseline - ih;
+  int16_t sicol[68];                      /* the source column per destination x: built once per redraw */
+  for (int i = 0; i < 68; i++) sicol[i] = (int16_t)((12 + i - x0) * ROM_SPRITE_W / iw);
+  for (int yy = 14; yy <= 77; yy++) {
+    u16 bg = portrait_bg(yy);
+    const u16* srow = 0;
+    if (yy >= top && yy < baseline) srow = spr + ((yy - top) * ROM_SPRITE_H / ih) * ROM_SPRITE_W;
+    for (int i = 0; i < 68; i++) {
+      int x = 12 + i; u16 c = bg;
+      if (srow && x >= x0 && x < x0 + iw) { u16 px = srow[sicol[i]]; if (px & 0x8000) c = (u16)(px & 0x7FFF); }
+      s_pline[i] = c;
+    }
+    memcpy32(&vid_mem[yy * 240 + 12], s_pline, 68 * 2 / 4);
   }
+  if (shiny) ui_text(70, 16, C_HOT, "*");   /* the loop repainted the interior, star included */
+}
+
+/* The ROM battle sprite for `p` as RGB15 in the AB_PORTRAIT arena (8,192 B, converted in place,
+ * so a front/back flip is a second read). NULL when there is no ROM / no sprite / the arena is
+ * busy / the read fails; the caller then falls back to the icon. Costs the SD reads of one
+ * rom_sprite_pic (+ its verify pass) and one palette read. */
+static RomSprite s_rs;                    /* IWRAM; s_rs.ok = 0 until opened for this visit */
+static const u16* portrait_fetch(const PkMon* p, bool back) {
+  assert(p != NULL);
+  assert(ARTBUF_BYTES >= ROM_SPRITE_BUF_BYTES);
+  if (p->isEgg || p->isBadEgg || p->species == 0 || p->species > 411) return NULL;
+  const RomCtx* rc = romart_ctx();
+  if (!rc) return NULL;
+  if (!s_rs.ok && !rom_sprite_open(&s_rs, rc)) return NULL;
+  uint8_t* buf = artbuf_take(AB_PORTRAIT);
+  if (!buf) return NULL;
+  uint8_t form = 0;
+  if (p->species == ROM_SPRITE_UNOWN) {   /* Unown's letter comes from the personality value */
+    uint32_t pv = p->personality;
+    form = (uint8_t)((((pv >> 24) & 3u) << 6 | ((pv >> 16) & 3u) << 4 | ((pv >> 8) & 3u) << 2 | (pv & 3u)) % 28u);
+  }
+  RomSpritePic pic; u16 pal[16];
+  if (rom_sprite_pic(&s_rs, back ? ROM_SPRITE_BACK : ROM_SPRITE_FRONT, p->species, form, buf, ARTBUF_BYTES, &pic) &&
+      rom_sprite_pal(&s_rs, p->species, form, p->isShiny ? 1 : 0, pal) &&
+      rom_sprite_to_rgb15(buf, ARTBUF_BYTES, pic.frame, pal))
+    return (const u16*)(const void*)buf;
+  artbuf_give(AB_PORTRAIT);
+  return NULL;
+}
+
+/* ---- the screen -------------------------------------------------------------------------- */
+typedef struct { const u16* spr; int anim_t, lastkey; bool back; } Portrait;
+
+static const PkMon* nav_step(PlsGetFn get, void* ctx, int* idx, int count, int dir) {
+  assert(get != NULL && (dir == 1 || dir == -1));
+  for (int i = *idx + dir; i >= 0 && i < count; i += dir) {
+    const PkMon* m = get(i, ctx);
+    if (m && m->species != 0) { *idx = i; return m; }
+  }
+  return NULL;                              /* nothing further that way: stay */
+}
+
+/* one idle frame of the portrait animation (pure CPU, 0 SD reads) */
+static void portrait_tick(const PkMon* p, Portrait* pt, bool anim) {
+  assert(p != NULL && pt != NULL);
+  if (!pt->spr || !anim) return;
+  int wx, sy, dx, dy;
+  portrait_params(mon_anim_family(p->species), pt->anim_t++, &wx, &sy, &dx, &dy);
+  portrait_redraw(pt->spr, p->isShiny, wx, sy, dx, dy, &pt->lastkey);
+}
+
+static void paint_all(const PkMon* p, int card, Portrait* pt, const NavPos* np) {
+  assert(p != NULL && pt != NULL);
+  PortraitMode pm = pt->spr ? PM_SPRITE : (pt->back ? PM_NOART : PM_ICON);
+  render_card(p, card, pm, np);
+  pt->lastkey = -1;                          /* the card repaint erased whatever pose was up */
+  if (pt->spr) { int k = -1; portrait_redraw(pt->spr, p->isShiny, 64, 64, 0, 0, &k); pt->lastkey = k; }
+}
+
+void pls_inspect_nav(PlsGetFn get, void* ctx, int idx, int count, PlsIconFn icon, void* ictx) {
+  assert(icon != NULL || ictx == NULL);               /* a context only travels with a callback */
+  assert(s_icon_fn == NULL);                          /* not re-entrant */
+  if (!get || count < 1 || idx < 0 || idx >= count) return;
+  const PkMon* p = get(idx, ctx);
+  if (!p || p->species == 0) return;
+  s_icon_fn = icon; s_icon_ctx = ictx; s_rs.ok = 0;
+  NavPos np = { idx, count, count > 1 };
+  Portrait pt = { NULL, 0, -1, false };
+  int card = 0; bool dirty = true, fetch = true;
+  for (;;) {
+    if (fetch) {
+      pt.spr = portrait_fetch(p, pt.back); pt.anim_t = 0; fetch = false;
+      if (!pt.spr && artbuf_holder() == AB_PORTRAIT) artbuf_give(AB_PORTRAIT);
+    }
+    if (dirty) { np.idx = idx; paint_all(p, card, &pt, &np); dirty = false; }
+    s_vsync();
+    portrait_tick(p, &pt, config_get_anim_enabled() && !p->isEgg);
+    u16 hit = key_hit(KEY_LEFT | KEY_RIGHT | KEY_L | KEY_R | KEY_UP | KEY_DOWN | KEY_SELECT | KEY_B);
+    if (!hit) continue;
+    if (hit & KEY_B) break;                           /* B alone exits (SELECT is front/back) */
+    if (hit & (KEY_LEFT | KEY_L))  { card = (card + NCARDS - 1) % NCARDS; dirty = true; }
+    if (hit & (KEY_RIGHT | KEY_R)) { card = (card + 1) % NCARDS; dirty = true; }
+    if (hit & KEY_SELECT) { pt.back = !pt.back; fetch = true; dirty = true; }
+    if (hit & (KEY_UP | KEY_DOWN)) {
+      const PkMon* q = nav_step(get, ctx, &idx, count, (hit & KEY_UP) ? -1 : 1);
+      if (q) { p = q; pt.back = false; fetch = true; dirty = true; }
+    }
+  }
+  if (artbuf_holder() == AB_PORTRAIT) artbuf_give(AB_PORTRAIT);
+  s_icon_fn = NULL; s_icon_ctx = NULL;
+}
+
+static const PkMon* one_get(int i, void* ctx) { return i == 0 ? (const PkMon*)ctx : NULL; }
+
+void pls_inspect_icon(const PkMon* p, PlsIconFn icon, void* ctx) {
+  assert(icon != NULL || ctx == NULL);
+  if (!p || p->species == 0) return;
+  pls_inspect_nav(one_get, (void*)p, 0, 1, icon, ctx);
 }
 
 void pls_inspect(const PkMon* p) { pls_inspect_icon(p, NULL, NULL); }

@@ -92,6 +92,9 @@ eof source/mon_anim.c 31; eof source/mon_anim.h 9; eof source/rom_sprite.c 393; 
 eof source/ui_font.c 118; eof source/ui_font.h 63; eof source/ui_ascii.c 39; eof source/ui_ascii.h 42
 gap source/rom_map.c 1; gap source/rom_map.h 1; gap source/rom_mon.c 1; gap source/rom_mon.h 1
 gap source/rom_wallpaper.c 1; gap source/rom_wallpaper.h 1; gap source/rom_hand.c 1; gap source/rom_hand.h 1
+row source/pls_summary.c 40 43 source/gen3_contest.h 83 86
+row source/pls_summary.c 44 51 source/pdna_edit.c 49 56
+row source/pls_summary.c 52 76 source/pdna_summary.c 1043 1067
 gap source/mon_anim.c 1; gap source/mon_anim.h 1; gap source/rom_sprite.c 1; gap source/rom_sprite.h 1
 gap source/rom_lz77.c 1 2 3 4 37 138 143 152 172
 gap source/ui_font.c 1; gap source/ui_font.h 1; gap source/ui_ascii.c 1; gap source/ui_ascii.h 1
