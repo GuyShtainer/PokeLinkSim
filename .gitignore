@@ -73,6 +73,7 @@ docs/plans/
 
 # VSD harness / host tools (lane vsd)
 build-vsd/
+build-vsd-pr/
 build-probe/
 PokeLinkSim-probe.*
 *-vsd.*

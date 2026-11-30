@@ -77,6 +77,9 @@ void rom_known_test_add(const char code[4], uint8_t rev, uint32_t crc32) {
 
 bool rom_known_match(const char code[4], uint8_t rev, uint32_t crc32) {
   if (code == 0) return false;
+#ifdef ROM_KNOWN_PLANT_ALL                   /* planted-red seam: the gate builds this mutant and the flipped case must go RED */
+  return true;
+#endif
 #ifdef ROM_KNOWN_HOST_TEST
   if (s_test_set && memcmp(s_test_row.code, code, 4) == 0 && s_test_row.rev == rev &&
       s_test_row.crc32 == crc32) return true;

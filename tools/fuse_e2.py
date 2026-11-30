@@ -7,8 +7,8 @@
 
 Every run is PokeLinkSim-vsd.gba on a card from tools/mk_fuse_card.sh, driven by tools/pls_trade_chain.py.
 Cards (64 MB) and fused images live under --out and are deleted as each scenario ends; nothing ROM-derived
-(hash, size) is printed. Counted lines: "E2 GAMES n/2", "E2b CASES n/2", "E3 CASES n/N", "E4 CASES n/N"; two
-planted-reds ("PLANTED-RED E2", "PLANTED-RED E3"). Exit 0 only if everything passed.
+(hash, size) is printed. Counted lines: "E2 GAMES n/2", "E2b CASES n/2", "E3 CASES n/N", "E4 CASES n/N", "E5 CASES n/2"; two
+planted-reds ("PLANTED-RED E2", "PLANTED-RED E3"); E5 planted-red = FUSE_E2_STEM=<mutant build> --only e5. Exit 0 only if everything passed.
 With --shots the named screens (@name) are also copied to the shots dir with each chain's trace.
 """
 from __future__ import annotations
@@ -23,13 +23,16 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-VSD_GBA, VSD_ELF = ROOT / "PokeLinkSim-vsd.gba", ROOT / "PokeLinkSim-vsd.elf"
+STEM = os.environ.get("FUSE_E2_STEM", "PokeLinkSim-vsd")      # the planted-red run uses the mutant build
+VSD_GBA, VSD_ELF = ROOT / f"{STEM}.gba", ROOT / f"{STEM}.elf"
+os.environ["APP_GBA"] = str(VSD_GBA)                          # mk_fuse_card.sh: the card carries the same stamped file
 VI = Path(os.environ.get("VSD_IMG_BIN", "/tmp/vsd_img"))
 ROM_DIR = Path(os.environ.get("PLS_ROM_DIR", "/Users/guyshtainer/VSCodeProjects/gba-toolkit/roms"))
 FU = {"OK": 0, "CANCELLED": 1, "NO_SPACE": 2, "FRAGMENTED": 3, "IO": 4, "VERIFY": 5, "UNVERIFIED": 6}
 RES_ST, RES_CRC = 0, 12          # FuseResult: st is one byte (short enums), crc32 at offset 12 on the ARM ABI
 NAV = "w240,DOWN,DOWN,A,w60,UP,w20,UP,w60"          # main menu > Settings > the Fuse row (UP = About, UP = Fuse)
-RUN = NAV + ",A,w200"                                 # ... A: locate, then Screen 1
+EXW = 6000    # frames: the F3c whole-file check (16 MiB read + CRC32, ~4,700 frames emulated) runs before Confirm
+RUN = NAV + f",A,w{EXW}"                             # ... A: locate, the exact check, then Screen 1
 DONE = "until:s_fuse_done>=2:60000,w30"
 PEEK = "peek32:s_fuse_res+0:st,peek32:s_fuse_res+12:crc"
 
@@ -50,11 +53,11 @@ def card(name: str, game: str, *opts: str, mb: int = 64) -> Path:
     return img
 
 
-def chain(img: Path, steps: str, tag: str, *extra: str, rom: Path = VSD_GBA, unchanged: bool = False):
+def chain(img: Path, steps: str, tag: str, *extra: str, rom: "Path | None" = None, unchanged: bool = False):
     """One chain run on `img` in place. Returns (rc, out dir). Shots are copied under --shots by tag."""
     out = W / f"run-{tag}"
     shutil.rmtree(out, ignore_errors=True)
-    cmd = [sys.executable, HERE / "pls_trade_chain.py", "--rom", rom, "--elf", VSD_ELF, "--img", img,
+    cmd = [sys.executable, HERE / "pls_trade_chain.py", "--rom", rom or VSD_GBA, "--elf", VSD_ELF, "--img", img,
            "--out", out, "--steps", steps, *extra]
     if unchanged:
         cmd.append("--expect-unchanged")
@@ -148,7 +151,7 @@ def e2b() -> int:
     print("== E2b locate")
     good = 0
     img = card("e2b1", "Emerald", "--no-recent", "--app", "/pokelinksim/PokeLinkSim-artless.gba")
-    steps = (NAV + ",A,w200,@fuse_pick_app,A,w100,@fuse_pick_gba,DOWN,A,w200,@fuse_confirm_picked,A,w60,"
+    steps = (NAV + ",A,w200,@fuse_pick_app,A,w100,@fuse_pick_gba,DOWN,A,w" + str(EXW) + ",@fuse_confirm_picked,A,w60,"
              + DONE + ",@fuse_ok_picked," + PEEK)
     rc, out = chain(img, steps, "e2b-nohint")
     good += check("no hint: box, picker in /pokelinksim, pick the started file -> Confirm -> fused next to it",
@@ -224,6 +227,39 @@ LIE_AFTER = 33365      # sectors that land before the swap's directory writes li
 
 
 # ---------------------------------------------------------------- E4
+# ---------------------------------------------------------------- E5 (F3c exact dump)
+def e5() -> tuple[int, int]:
+    print("== E5 exact dump (one byte flipped, outside the header)")
+    good, total = 0, 0
+
+    def case(name: str, ok: bool, detail: str = "") -> None:
+        nonlocal good, total
+        total += 1
+        good += check(name, ok, detail)
+
+    img = card("e5a", "Emerald", "--pat", "--flip")
+    steps = (NAV + f",A,w1500,@fuse_checking,w{EXW},@fuse_not_exact,A,w120,peek32:s_fuse_done+0:done,B,w60,@fuse_not_exact_back")
+    rc, out = chain(img, steps, "e5-fuse", unchanged=True)
+    case("flipped game as the Art ROM: Checking, then Not an exact dump; no run started; card diff = log only",
+         rc == 0 and (peek(out, "done") & 0xFFFF) == 0)
+    drop(img)
+    img = card("e5b", "Emerald", "--flip")
+    steps = NAV + f",UP,w30,@settings_artrom_flipped,A,w100,@artrom_pick_flipped,DOWN,n:A,w{EXW},@artrom_not_exact,B,w60,@artrom_after_box"
+    rc, out = chain(img, steps, "e5-artrom", unchanged=True)
+    case("picking the flipped game as the Art ROM: Not an exact dump box; nothing saved (card diff = log only)", rc == 0)
+    drop(img)
+    img = card("e5c", "Emerald")                  # no Art ROM yet: pick the unmodified game, it is accepted and saved
+    sh("sh", "-c", f"printf 'last_dir=/saves\\n' > {W}/s.ini && {VI} patch {img} /pokelinksim/settings.ini {W}/s.ini")
+    steps = (NAV + f",UP,w30,A,w100,DOWN,DOWN,DOWN,A,w60,@artrom_pick_ok_list,DOWN,n:A,w{EXW},@artrom_exact_ok")
+    rc, out = chain(img, steps, "e5-artrom-ok")
+    ini = cat(img, "/pokelinksim/settings.ini").decode("latin-1")
+    case("picking the unmodified game as the Art ROM: accepted and saved (settings.ini has art_rom=/roms/Emerald.gba)",
+         rc == 0 and "art_rom=/roms/Emerald.gba" in ini)
+    drop(img)
+    print(f"E5 CASES {good}/{total}")
+    return good, total
+
+
 def e4() -> tuple[int, int]:
     print("== E4 refusals")
     good, total = 0, 0
@@ -255,7 +291,7 @@ def e4() -> tuple[int, int]:
     case("fused image -> row Already fused, A -> info box, Art ROM row Built in (by eye)", rc == 0)
     drop(img)
     img = card("e4d", "Emerald", "--app", "/gba/PokeLinkSim.gba")
-    rc, out = chain(img, RUN.replace("w200", "w250") + ",@fuse_rename_first,peek32:s_fuse_refused+0:ref", "e4-rename", unchanged=True)
+    rc, out = chain(img, RUN + ",@fuse_rename_first,peek32:s_fuse_refused+0:ref", "e4-rename", unchanged=True)
     case("running file named PokeLinkSim.gba -> Rename this file first (diff = log only)",
          rc == 0 and (peek(out, "ref") & 0xFFFF) == 6)
     drop(img)
@@ -273,7 +309,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--shots", type=Path)
-    ap.add_argument("--only", default="e2,e2b,e3,e4")
+    ap.add_argument("--only", default="e2,e2b,e3,e4,e5")
     args = ap.parse_args()
     W, SHOTS = args.out.resolve(), args.shots
     W.mkdir(parents=True, exist_ok=True)
@@ -296,6 +332,8 @@ def main() -> int:
     if "e4" in todo:
         g, t = e4()
         print(f"E4 CASES {g}/{t}")
+    if "e5" in todo:
+        e5()
     for f in W.glob("script-*.gba"):
         f.unlink()
     print("FAILS: " + (", ".join(FAILS) if FAILS else "none"))
