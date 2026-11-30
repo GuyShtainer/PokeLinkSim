@@ -230,7 +230,7 @@ def guard_out(out: str) -> None:
         if not (off or size):
             raise FuseError(E_OUT, "not fused")
         check_only(out, quiet=True)
-    except FuseError:
+    except (FuseError, OSError):
         name = os.path.basename(out)
         raise FuseError(E_OUT, f"{name} is already there and is not a fused copy (an older PokeLinkSim "
                         "release?). Rename or move it, or pass -o.") from None
