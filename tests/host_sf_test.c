@@ -120,9 +120,11 @@ int main(void) {
   char pa[600], pb[600];
   snprintf(pa, sizeof pa, "%s/POKEMON_EMER_BPEE00.sav", dir && *dir ? dir : "tests/fixtures");
   snprintf(pb, sizeof pb, "%s/POKEMON_FIRE_BPRE01.sav", dir && *dir ? dir : "tests/fixtures");
-  if (!load_file(pa, g_fix[0], sizeof g_fix[0], &g_fix_len[0]) ||
-      !load_file(pb, g_fix[1], sizeof g_fix[1], &g_fix_len[1])) {
-    printf("SKIP no fixtures (%s)\n", pa);
+  const char* missing = NULL;
+  if (!load_file(pa, g_fix[0], sizeof g_fix[0], &g_fix_len[0])) missing = pa;
+  else if (!load_file(pb, g_fix[1], sizeof g_fix[1], &g_fix_len[1])) missing = pb;
+  if (missing) {
+    printf("SKIP no fixtures (%s)\n", missing);
     return (req && req[0] == '1') ? 1 : 0;
   }
   run_n(1, GOLDEN_N1_A, GOLDEN_N1_B);

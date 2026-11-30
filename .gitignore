@@ -35,6 +35,7 @@ pokelinksim_log.txt
 # Compiled host-test binary (tests/host_test.c is tracked; the binary is not)
 /tests/host_*
 !/tests/host_*.c
+!/tests/host_*.h
 
 # Built ROM is NOT committed: it embeds locally-generated ripped sprites, so it ships
 # only as a GitHub Release asset — the same policy as the PokeDNA repo. Build it

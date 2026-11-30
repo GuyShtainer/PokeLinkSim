@@ -169,7 +169,10 @@ class Verifier:
 
     def _check_unchanged(self, post: dict[str, bytes], post_paths: set[str],
                          baks_pre: set[str], baks_post: set[str]) -> None:
-        self.runner.report(expect_changed=(), optional=APP_FILES)
+        try:
+            self.runner.report(expect_changed=(), optional=APP_FILES)
+        except RunnerError as exc:
+            self._fail(str(exc))
         changed = [p for p in self.pre if post.get(p) != self.pre[p]]
         tmp = sorted(p for p in post_paths if p.endswith(".tmp"))
         self.lines.append(f"unchanged: saves changed={changed} new .bak={sorted(baks_post - baks_pre)} .tmp={tmp}")
@@ -183,7 +186,10 @@ class Verifier:
         bad = swaps_problems(mons(pre_rep[a]), mons(pre_rep[b]), mons(post_rep[a]),
                              mons(post_rep[b]), locs_a, locs_b)
         want_baks = {a + ".bak", b + ".bak"}
-        self.runner.report(expect_changed={a, b} | want_baks, optional=APP_FILES)
+        try:
+            self.runner.report(expect_changed={a, b} | want_baks, optional=APP_FILES)
+        except RunnerError as exc:
+            self._fail(str(exc))
         if baks_post != want_baks:
             bad.append(f".bak set {sorted(baks_post)} != {sorted(want_baks)}")
         for path in (a, b):
