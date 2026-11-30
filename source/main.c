@@ -1437,74 +1437,178 @@ static const char* trade_tag(const BrEntry* e) {
 
 #define TRADE_LIST_ROWS 13   /* one row reserved for the full-filename line */
 
-static void render_trade_list(const char* title, int sel, int top) {
-  ui_clear();
-  char line[48], nbuf[40], hdr[40];
-  siprintf(line, "%s  %s", title, g_cwd);
-  ui_truncate(hdr, line, 29);
-  ui_text(2, HDR_Y, UI_TITLE, hdr);
-  ui_panel(0, 12, 240, 134, UI_PANEL, UI_BORDER);
-  int rows = br_rows();
-  for (int r = 0; r < TRADE_LIST_ROWS; r++) {
-    int row = top + r;
-    if (row >= rows) break;
-    int y = 15 + r * 9;
-    BrEntry* e = br_entry(row);
-    u16 ink;
-    if (!e) { siprintf(line, "[..] up"); ink = UI_WARN; }
-    else if (e->is_dir) { ui_truncate(nbuf, e->name, 24); siprintf(line, "%-24s  DIR", nbuf); ink = UI_DIRCLR; }
-    else { ui_truncate(nbuf, e->name, 15); siprintf(line, "%-15s %-7s %s", nbuf, e->trainer, trade_tag(e)); ink = UI_SAVECLR; }
-    ui_text_sel(3, y, 234, row == sel, ink, line);
-  }
-  if (rows == 0) ui_text(40, 60, UI_DIM, "No Gen-3 saves here");
-  BrEntry* curT = br_entry(sel);     /* full filename of the highlighted save */
-  if (curT && !curT->is_dir) { char fn[32]; ui_truncate(fn, curT->name, 29); ui_text(4, 135, UI_OK, fn); }
-  ui_text(2, FOOT_Y, UI_DIM, "A pick/open B up L/R end");
+/* ---- S1 CHOOSE GAMES: both saves up front, one scan per folder entered (trade-ui-v2 1b) ----
+ * The list shows the folder; the two boxes below hold by-value copies of the picked saves, so the
+ * two games may sit in different folders. Cursor keys repaint the list rows only (0 SD reads);
+ * a box repaints only when its s_s1_dirty flag is set (a fill/clear of that slot, or a rescan). */
+static bool s_s1_dirty[2];
+
+typedef struct {
+  int         sel, top;
+  bool        has[2];
+  bool        list_dirty, head_dirty, foot_dirty;
+  const char* warn;               /* inline footer warning until the next key, else NULL */
+} S1State;
+
+/* 16x16 icon with a ROM, else its 3-char tag in the proportional face (8 px text overlaps at the
+ * 19 px slot stride). */
+static void s1_mon16(int x, int y, uint16_t species, u16 ink) {
+  if (art_icon16(x, y, species, false, AD_NORMAL)) return;
+  char t[4]; const char* n = gen3_species_name(species);
+  int i = 0; for (; i < 3 && n[i]; i++) t[i] = n[i]; t[i] = 0;
+  ui_ptext_fit(x, y + 4, 18, ink, t);
 }
 
-/* Pick one save (any Gen-3 game incl. FRLG). `exclude` (or NULL) is rejected so
- * SAVE 2 can't equal SAVE 1. Returns false if the user cancels. */
-static bool trade_browse_pick(const char* title, const char* exclude, char* out_path, BrEntry* out) {
+/* One game box (side = 0 at LP_X, 1 at RP_X). e == NULL: the empty slot. */
+static void render_trade_panel(int px, int py, const BrEntry* e, const char* label, bool active) {
+  assert(px == LP_X || px == RP_X);
+  assert(py >= BP_Y && py + 60 <= BP_Y + BP_H);
+  int side = (px == RP_X) ? 1 : 0;
+  char line[40], nb[40];
+  const int mw = BP_W - 6;
+  ui_panel(px, py, BP_W, BP_H, UI_PANEL, active ? UI_TITLE : UI_BORDER);
+  if (!e) {
+    siprintf(line, "GAME %d: A = pick", side + 1);
+    ui_ptext_fit(px + 3, py + 2, mw, UI_DIM, line);
+    return;
+  }
+  siprintf(line, "GAME %d %s %05u", side + 1, e->trainer[0] ? e->trainer : "?", (unsigned)e->tid_public);
+  ui_ptext_fit(px + 3, py + 2, mw, UI_TITLE, line);
+  ui_ptext_fit(px + 3, py + 11, mw, UI_OK, label);
+  int nshow = e->party_n > 6 ? 6 : e->party_n;
+  for (int i = 0; i < nshow; i++) {
+    s1_mon16(px + 2 + i * 19, py + 22, e->pspecies[i], (i & 1) ? UI_SAVECLR : UI_TEXT);
+    siprintf(line, "%d", e->plevel[i]);
+    ui_ptext_fit(px + 2 + i * 19, py + 38, 18, UI_DIM, line);
+  }
+  if (nshow == 0) ui_ptext_fit(px + 3, py + 22, mw, UI_DIM, "(no team)");
+  ui_truncate(nb, e->name, 18);
+  ui_ptext_fit(px + 3, py + 52, mw, UI_OK, nb);
+}
+
+static void s1_render_list(const S1State* st) {
+  char line[48], nbuf[40];
+  int rows = br_rows();
+  ui_fill_rect(0, LIST_BOX_Y, 240, BP_Y - LIST_BOX_Y, UI_BG);
+  ui_panel(0, LIST_BOX_Y, 240, LIST_BOX_H, UI_PANEL, UI_BORDER);
+  for (int r = 0; r < LIST_ROWS; r++) {
+    int row = st->top + r;
+    if (row >= rows) break;
+    BrEntry* e = br_entry(row);
+    u16 ink;
+    if (!e) { siprintf(line, " [..] up"); ink = UI_WARN; }
+    else if (e->is_dir) { ui_truncate(nbuf, e->name, 21); siprintf(line, " %-21s   DIR", nbuf); ink = UI_DIRCLR; }
+    else { ui_truncate(nbuf, e->name, 15); siprintf(line, " %-15s %-7s %s", nbuf, e->trainer, trade_tag(e)); ink = UI_SAVECLR; }
+    ui_text_sel(3, LROW0_Y + r * LROW_H, 234, row == st->sel, ink, line);
+  }
+  if (g_nentries == 0) ui_text(40, LROW0_Y + 2 * LROW_H, UI_DIM, "No Gen-3 saves here");
+}
+
+static void s1_render(S1State* st, const BrEntry* eA, const BrEntry* eB) {
+  assert(st);
+  char line[48], hdr[40];
+  if (st->head_dirty) {
+    ui_fill_rect(0, HDR_Y, 240, LIST_BOX_Y, UI_BG);
+    siprintf(line, "TRADE: pick 2 games  %s", g_cwd);
+    ui_truncate(hdr, line, 29);
+    ui_text(2, HDR_Y, UI_TITLE, hdr);
+    st->head_dirty = false;
+  }
+  if (st->list_dirty) { s1_render_list(st); st->list_dirty = false; }
+  for (int sd = 0; sd < 2; sd++) {
+    if (!s_s1_dirty[sd]) continue;
+    const BrEntry* e = st->has[sd] ? (sd ? eB : eA) : NULL;
+    render_trade_panel(sd ? RP_X : LP_X, BP_Y, e, e ? tl_game_label(e->tgame, e->name) : "",
+                       !st->has[sd] && (sd == 0 || st->has[0]));
+    s_s1_dirty[sd] = false;
+  }
+  if (st->foot_dirty) {
+    ui_fill_rect(0, FOOT_Y, 240, 160 - FOOT_Y, UI_BG);
+    if (st->warn) ui_text(2, FOOT_Y, UI_WARN, st->warn);
+    else ui_text(2, FOOT_Y, UI_DIM, "A pick  B undo/up  START go");
+    st->foot_dirty = false;
+  }
+}
+
+/* Folder moves: rescan, cursor to row 0, remember the folder, repaint header + list + both boxes. */
+static void s1_rescan(S1State* st) {
+  browse_scan();
+  st->sel = 0; st->top = 0;
+  persist_cwd();
+  st->list_dirty = st->head_dirty = true;
+  s_s1_dirty[0] = s_s1_dirty[1] = true;
+}
+
+/* A: enter a dir / "..", fill the next free slot, or (both set, on a save row) approve.
+ * Returns true when the chooser is approved. */
+static bool s1_press_a(S1State* st, char* pathA, BrEntry* eA, char* pathB, BrEntry* eB) {
+  BrEntry* e = br_entry(st->sel);
+  if (!e) { if (!at_root()) { path_up(); s1_rescan(st); } return false; }
+  if (e->is_dir) {
+    char np[PATH_MAX];
+    if (path_join(g_cwd, e->name, np)) { strcpy(g_cwd, np); s1_rescan(st); }
+    return false;
+  }
+  if (st->has[0] && st->has[1]) return true;
+  char full[PATH_MAX];
+  if (!path_join(g_cwd, e->name, full)) return false;
+  if (st->has[0] && strcmp(pathA, full) == 0) { st->warn = "Same save - pick another"; st->foot_dirty = true; return false; }
+  int sd = st->has[0] ? 1 : 0;
+  strcpy(sd ? pathB : pathA, full);
+  *(sd ? eB : eA) = *e;
+  st->has[sd] = true;
+  s_s1_dirty[sd] = true;
+  s_s1_dirty[1 - sd] = true;              /* the "next slot" highlight moves */
+  return false;
+}
+
+/* B: undo GAME 2, else GAME 1, else up a folder; false = exit (root, nothing picked). */
+static bool s1_press_b(S1State* st) {
+  if (st->has[1]) { st->has[1] = false; s_s1_dirty[0] = s_s1_dirty[1] = true; return true; }
+  if (st->has[0]) { st->has[0] = false; s_s1_dirty[0] = s_s1_dirty[1] = true; return true; }
+  if (at_root()) return false;
+  path_up(); s1_rescan(st);
+  return true;
+}
+
+static void s1_move(S1State* st, u16 mv, u16 hit) {
+  int rows = br_rows();
+  if (!rows) return;
+  if (mv & KEY_DOWN)        st->sel = (st->sel + 1) % rows;
+  else if (mv & KEY_UP)     st->sel = (st->sel == 0) ? rows - 1 : st->sel - 1;
+  else if (hit & KEY_RIGHT) { st->sel += 7; if (st->sel >= rows) st->sel = rows - 1; }
+  else if (hit & KEY_LEFT)  { st->sel -= 7; if (st->sel < 0) st->sel = 0; }
+  else if (hit & KEY_L)     st->sel = 0;
+  else if (hit & KEY_R)     st->sel = rows - 1;
+  st->list_dirty = true;
+}
+
+/* S1: choose both games. Fills pathA/eA and pathB/eB (by value); false = the user left. */
+static bool trade_choose_games(char* pathA, BrEntry* eA, char* pathB, BrEntry* eB) {
+  assert(pathA && pathB && eA && eB);
   if (browse_scan() < 0) halt_msg("Cannot read SD");
-  int sel = 0, top = 0;
-  bool dirty = true;
+  S1State st = { 0, 0, { false, false }, true, true, true, NULL };
+  ui_clear();
+  s_s1_dirty[0] = s_s1_dirty[1] = true;
   while (1) {
     int rows = br_rows();
-    if (rows == 0) sel = 0; else if (sel >= rows) sel = rows - 1;
-    if (sel < 0) sel = 0;
-    if (sel < top) top = sel;
-    if (sel >= top + TRADE_LIST_ROWS) top = sel - TRADE_LIST_ROWS + 1;
-    if (top < 0) top = 0;
-    if (dirty) { render_trade_list(title, sel, top); dirty = false; }
+    if (rows == 0) st.sel = 0; else if (st.sel >= rows) st.sel = rows - 1;
+    if (st.sel < st.top) st.top = st.sel;
+    if (st.sel >= st.top + LIST_ROWS) st.top = st.sel - LIST_ROWS + 1;
+    if (st.top < 0) st.top = 0;
+    s1_render(&st, eA, eB);
     vsync();
     u16 mv  = key_repeat(KEY_UP | KEY_DOWN);
-    u16 hit = key_hit(KEY_LEFT | KEY_RIGHT | KEY_L | KEY_R | KEY_A | KEY_B);
+    u16 hit = key_hit(KEY_LEFT | KEY_RIGHT | KEY_L | KEY_R | KEY_A | KEY_B | KEY_START);
     if (!mv && !hit) continue;
-    dirty = true;
-    if (mv & KEY_DOWN)       { if (rows) sel = (sel + 1) % rows; }
-    else if (mv & KEY_UP)    { if (rows) sel = (sel == 0) ? rows - 1 : sel - 1; }
-    else if (hit & KEY_RIGHT){ sel += 7; if (sel >= rows) sel = rows - 1; }
-    else if (hit & KEY_LEFT) { sel -= 7; if (sel < 0) sel = 0; }
-    else if (hit & KEY_L)    { sel = 0; }
-    else if (hit & KEY_R)    { sel = rows ? rows - 1 : 0; }
-    else if (hit & KEY_B)    { if (!at_root()) { path_up(); browse_scan(); sel = 0; top = 0; persist_cwd(); } else return false; }
-    else if (hit & KEY_A) {
-      BrEntry* e = br_entry(sel);
-      if (!e) { if (!at_root()) { path_up(); browse_scan(); sel = 0; top = 0; persist_cwd(); } }
-      else if (e->is_dir) {
-        char np[PATH_MAX];
-        if (path_join(g_cwd, e->name, np)) { strcpy(g_cwd, np); browse_scan(); sel = 0; top = 0; persist_cwd(); }
-      } else {
-        if (path_join(g_cwd, e->name, out_path)) {
-          if (exclude && strcmp(out_path, exclude) == 0) {
-            show_msg("Already SAVE 1", "Pick a different save.");
-            ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
-            continue;                       /* re-render, stay in the picker */
-          }
-          *out = *e; return true;
-        }
-      }
+    if (st.warn) { st.warn = NULL; st.foot_dirty = true; }
+    if (hit & KEY_B) { if (!s1_press_b(&st)) return false; }
+    else if (hit & KEY_A) { if (s1_press_a(&st, pathA, eA, pathB, eB)) return true; }
+    else if (hit & KEY_START) {
+      if (st.has[0] && st.has[1]) return true;
+      st.warn = "Pick two games first"; st.foot_dirty = true;
     }
+    else s1_move(&st, mv, hit);
   }
 }
 
@@ -1853,9 +1957,8 @@ static void run_trade_flow(void) {
   static uint16_t spA[TRADE_UI_MAX], spB[TRADE_UI_MAX];
   int nA = 0, nB = 0;
   g_trade_mode = 1;
-  bool ok = trade_browse_pick("TRADE: pick SAVE 1", NULL, pathA, &eA) &&
+  bool ok = trade_choose_games(pathA, &eA, pathB, &eB) &&
             trade_pick_list(0, pathA, &eA, locsA, spA, &nA, 0, NULL, 0) &&
-            trade_browse_pick("TRADE: pick SAVE 2", pathA, pathB, &eB) &&
             trade_pick_list(1, pathB, &eB, locsB, spB, &nB, nA, spA, nA);
   g_trade_mode = 0;
   if (!ok) return;
