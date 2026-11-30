@@ -119,7 +119,26 @@ if [ "$STACK" = 1 ]; then
   stack PokeLinkSim-artless.elf build rebuild
   stack PokeLinkSim-Turbo.elf build_turbo turbo-rebuild
 fi
+
+# ---- F2 fused-reader (self-contained block): E1 "same picture", 5 games (plan section 7) ----------------
+# Fused vs SD art: VRAM/OAM/palette dumps of the box view and summary, the crossing frame, other-card and
+# tail-pad variants, and the planted-red (fused dumps must DIFFER from the artless no-art dumps).
+# Fused images and card copies live under $SCR only and are removed per run. Prints "GAMES n/5".
+step "F2 E1 same picture (fused vs SD art, 5 games)"
+for c in card-noanim card-rom-Emerald card-rom-Emerald-noanim card-rom-Ruby card-rom-Ruby-noanim \
+         card-rom-Sapphire card-rom-Sapphire-noanim card-rom-FireRed card-rom-FireRed-noanim \
+         card-rom-LeafGreen card-rom-LeafGreen-noanim; do
+  [ -f "$HOME/.cache/pokelinksim-vsd/$c.img" ] || { MK_CARD_FUSE=1 sh tools/mk_card.sh >/dev/null; break; }
+done
+make vsd 2>&1 | tail -1
+"$PY" tools/pls_trade_chain.py --smoke --rom PokeLinkSim-vsd.gba --card card --out "$SCR/smoke" | tee "$SCR/smoke.log"
+grep -qx 'CASES 2/2' "$SCR/smoke.log"
+"$PY" tools/fuse_e1.py --out "$SCR/e1" | tee "$SCR/e1.log"
+grep -qx 'GAMES 5/5' "$SCR/e1.log"
+E1_LINE="E1 same picture $(grep -x 'GAMES 5/5' "$SCR/e1.log")"
+# ---- end F2 block ----------------------------------------------------------------------------------------
 STEP="done"
+echo "$E1_LINE"
 echo "$HF_LINE"
 echo "$FE_LINE"
 echo "GATE GREEN $LANE"

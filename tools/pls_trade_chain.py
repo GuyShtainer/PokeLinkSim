@@ -13,6 +13,8 @@ Steps (comma separated):
   @name       save DIR/name.png
   !readfail   from now on every SD read fails        !readok  reads work again
   %name       dump VRAM (96 KiB), OAM (1 KiB), palette (1 KiB) to DIR/name.{vram,oam,pal}
+  n:KEY       a bare tap: key down for the hold frames, up, NO settle and NO quiesce (so `until:` still sees
+              the first frame of what the key started)
   until:SYM>=VAL:MAXF   run one frame at a time until the u16 at symbol SYM is >= VAL (RunnerError after MAXF frames)
 Every step appends a line "idx step frames tx" to DIR/trace.txt (and stdout): a caption is a
 claim about pixels, so look at each PNG, not at this trace alone.
@@ -32,7 +34,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from vsd_run import Runner, RunnerError  # noqa: E402
+from vsd_run import HOLD, KEY, Runner, RunnerError  # noqa: E402
 
 CARD_DIR = Path.home() / ".cache" / "pokelinksim-vsd"
 GAMES = ("Emerald", "Ruby", "Sapphire", "FireRed", "LeafGreen")
@@ -51,6 +53,34 @@ BASELINE_STEPS = (
     "L,L,L,L,L,L,L,w30,A,A,w120,L,L,w30,RIGHT,A,A,w60,@s2_1,START,w260,@s5,A,w40,@s6,"
     "w1000,@done"
 )
+
+KEYS_RE = re.compile(r"^(?:h\d+:)?(?:A|B|L|R|UP|DOWN|LEFT|RIGHT|START|SELECT)(?:\+\w+)*$")
+
+
+def spaced(steps: str, gap: int = 20, wscale: int = 1) -> str:
+    """`steps` with `w<gap>` between every two adjacent key steps and every wait multiplied by `wscale`:
+    card-rom chains lose taps while an icon load is in flight (L8 lesson), so taps need a gap and
+    the waits need room."""
+    out: list[str] = []
+    for tok in (t for t in steps.split(",") if t):
+        if out and KEYS_RE.match(tok) and KEYS_RE.match(out[-1]):
+            out.append(f"w{gap}")
+        if tok[0] == "w" and tok[1:].isdigit():
+            tok = f"w{int(tok[1:]) * wscale}"
+        out.append(tok)
+    return ",".join(out)
+
+
+# E1 (fuse F2): Menu > Trade > Emerald/FireRed picker, box 5 (the post-L8 C7 prefix: START,w30,A opens the box
+# grid, L,w20,L,w20,L,w30 lands on box 5), the box view dump, SELECT opens the summary, its dump. Run with
+# anim=0 cards (the pose beat and portrait are frame-driven). `%box` / `%sum` are the dumps compared.
+E1_STEPS = ("w240,DOWN,A,w120,DOWN,A,w30,DOWN,A,w30,START,w30,A,w120,L,w20,L,w20,L,w30,w60,@box,%box,"
+            "SELECT,w120,w60,@sum,%sum")
+# Settings, Art ROM row (UP,UP from Style wraps About, Art ROM), then A for the info box.
+SETTINGS_STEPS = "w240,DOWN,DOWN,A,w60,UP,w20,UP,w60,@settings,A,w60,@settings_info"
+# The crossing (anim on): the BASELINE_STEPS prefix to APPROVE, spaced, then wait for t >= 128 and dump it.
+CROSS_STEPS = (spaced(BASELINE_STEPS.rsplit(",A,w40,@s6,w1000,@done", 1)[0], gap=40, wscale=2)
+               + ",n:A,until:g_tanim_t>=128:4000,%cross,@cross")
 
 
 def dump_screen(runner: Runner, out: Path, name: str) -> None:
@@ -86,6 +116,10 @@ def run_steps(runner: Runner, steps: str, out: Path) -> list[str]:
             runner.shot(out / f"{step[1:]}.png")
         elif step.startswith("%"):
             dump_screen(runner, out, step[1:])
+        elif step.startswith("n:") and step[2:] in KEY:
+            runner.core.set_keys(raw=KEY[step[2:]])
+            runner.run(HOLD)
+            runner.core.set_keys(raw=0)
         elif until:
             run_until(runner, until.group(1), int(until.group(2), 0), int(until.group(3)))
         elif step == "!readfail":
