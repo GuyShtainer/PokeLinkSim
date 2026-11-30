@@ -32,6 +32,9 @@ export VSD_MGBA_VENDOR=/Users/guyshtainer/VSCodeProjects/gba-toolkit/projects/re
 PY=/usr/local/bin/python3
 TMPD="$(mktemp -d "${TMPDIR:-/tmp}/tui-gate-$LANE.XXXXXX")"
 trap 'rm -rf "${TMPD:?}"' EXIT
+# per-run host binaries (concurrent gates must not share /tmp/vsd_img and friends)
+mkdir -p "$TMPD/bin"
+export VSD_IMG_BIN="$TMPD/bin/vsd_img" VSD_HVSDIMG_BIN="$TMPD/bin/hvsdimg" MK_EVO_BIN="$TMPD/bin/mk_evo_fixture"
 STEP=start
 red() { echo "GATE RED $LANE: $STEP"; exit 1; }
 trap 'red' ERR
@@ -126,6 +129,8 @@ done
 step "baseline chain"
 rm -rf "/tmp/gate-tui-$LANE-baseline"
 "$PY" tools/pls_trade_chain.py --rom PokeLinkSim-vsd.gba --out "/tmp/gate-tui-$LANE-baseline" --baseline | tail -8
+step "baseline FireRed.sav == golden-sf/n1_B.sav (byte-exact)"
+cmp "/tmp/gate-tui-$LANE-baseline/saves_FireRed.post.sav" "$HOME/.cache/pokelinksim-vsd/golden-sf/n1_B.sav"
 
 # 8. stack (rebuilds build/ and build_turbo/ with the call-graph flags; no -j: *.su races)
 stack() { # stack ELF BUILD_DIR MAKE_TARGET

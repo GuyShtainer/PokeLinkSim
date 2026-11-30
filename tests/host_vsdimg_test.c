@@ -280,33 +280,41 @@ int main(void) {
    * sorted by name (host_walk qsorts), and `ls` shows the raw f_readdir order -------- */
   {
     const char* names[] = { "zeta", "mid", "alpha", "Beta" };
-    char cmd[512];
-    snprintf(cmd, sizeof cmd, "rm -rf /tmp/host_vsdimg_ord && mkdir -p /tmp/host_vsdimg_ord/tpl/sub");
+    char cmd[512], base[64] = "/tmp/host_vsdimg_ord.XXXXXX";   /* per-run dir: gates run concurrently */
+    CHECK(mkdtemp(base) != NULL, "mkdtemp failed");
+    char img[96], ls1[96], ls2[96], tpl[96];
+    snprintf(img, sizeof img, "%s/o.img", base);
+    snprintf(ls1, sizeof ls1, "%s/o.ls", base);
+    snprintf(ls2, sizeof ls2, "%s/o.ls2", base);
+    snprintf(tpl, sizeof tpl, "%s/tpl", base);
+    snprintf(cmd, sizeof cmd, "mkdir -p %s/sub", tpl);
     CHECK(system(cmd) == 0, "cannot create the ordering template");
     for (int i = 0; i < 4; i++) {
       char p[256];
-      snprintf(p, sizeof p, "/tmp/host_vsdimg_ord/tpl/%s.txt", names[i]);
+      snprintf(p, sizeof p, "%s/%s.txt", tpl, names[i]);
       write_host_file(p, "x");
-      snprintf(p, sizeof p, "/tmp/host_vsdimg_ord/tpl/sub/%s.txt", names[i]);
+      snprintf(p, sizeof p, "%s/sub/%s.txt", tpl, names[i]);
       write_host_file(p, "y");
     }
-    CHECK(vsdimg_mkimg("/tmp/host_vsdimg_ord.img", 16, "/tmp/host_vsdimg_ord/tpl", NULL) == 0,
+    CHECK(vsdimg_mkimg(img, 16, tpl, NULL) == 0,
           "mkimg of the ordering template failed");
-    FILE* lf = fopen("/tmp/host_vsdimg_ord.ls", "w");
-    CHECK(lf != NULL && vsdimg_ls("/tmp/host_vsdimg_ord.img", "/", lf) == 0, "ls / failed");
+    FILE* lf = fopen(ls1, "w");
+    CHECK(lf != NULL && vsdimg_ls(img, "/", lf) == 0, "ls / failed");
     if (lf) fclose(lf);
-    char* ls = slurp("/tmp/host_vsdimg_ord.ls", NULL);
+    char* ls = slurp(ls1, NULL);
     CHECK(ls != NULL && strcmp(ls, "Beta.txt\nalpha.txt\nmid.txt\nsub\nzeta.txt\n") == 0,
           "ls / not in sorted creation order: [%s]", ls ? ls : "(null)");
     free(ls);
-    lf = fopen("/tmp/host_vsdimg_ord.ls2", "w");
-    CHECK(lf != NULL && vsdimg_ls("/tmp/host_vsdimg_ord.img", "/sub", lf) == 0, "ls /sub failed");
+    lf = fopen(ls2, "w");
+    CHECK(lf != NULL && vsdimg_ls(img, "/sub", lf) == 0, "ls /sub failed");
     if (lf) fclose(lf);
-    ls = slurp("/tmp/host_vsdimg_ord.ls2", NULL);
+    ls = slurp(ls2, NULL);
     CHECK(ls != NULL && strcmp(ls, "Beta.txt\nalpha.txt\nmid.txt\nzeta.txt\n") == 0,
           "ls /sub not in sorted creation order: [%s]", ls ? ls : "(null)");
     free(ls);
-    CHECK(vsdimg_ls("/tmp/host_vsdimg_ord.img", "/nope", stdout) != 0, "ls of a missing dir must fail");
+    CHECK(vsdimg_ls(img, "/nope", stdout) != 0, "ls of a missing dir must fail");
+    snprintf(cmd, sizeof cmd, "rm -rf %s", base);
+    CHECK(system(cmd) == 0, "cannot remove %s", base);
   }
 
   if (fails) { printf("%d FAILED\n", fails); return 1; }

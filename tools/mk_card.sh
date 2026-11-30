@@ -15,7 +15,7 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ROM_DIR="${PLS_ROM_DIR:-/Users/guyshtainer/VSCodeProjects/gba-toolkit/roms}"
 CACHE="$HOME/.cache/pokelinksim-vsd"
-VI=/tmp/vsd_img
+VI="${VSD_IMG_BIN:-/tmp/vsd_img}"
 SIZE_MB=64
 
 for f in Emerald.sav FireRed.sav Ruby.sav LeafGreen.sav Emerald.gba; do
@@ -36,7 +36,7 @@ cp "$ROM_DIR/LeafGreen.sav" "$WORK/tpl/saves2/"
 printf 'last_dir=/saves\n' > "$WORK/tpl/pokelinksim/settings.ini"
 
 # card-evo: the two evolved saves replace Emerald/FireRed.
-EVO=/tmp/mk_evo_fixture
+EVO="${MK_EVO_BIN:-/tmp/mk_evo_fixture}"
 if [ ! -x "$EVO" ] || [ "$ROOT/tools/mk_evo_fixture.c" -nt "$EVO" ]; then
   (cd "$ROOT" && cc -O1 -Wall -Wextra -Werror -Isource -DTP_HOST tools/mk_evo_fixture.c \
     source/gen3_save.c source/gen3_mon.c source/gen3_box.c source/trade.c source/data_tables.c \

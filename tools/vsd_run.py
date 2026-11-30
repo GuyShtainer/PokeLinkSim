@@ -45,7 +45,7 @@ HOLD = 3             # frames a key is physically down
 SETTLE = 12          # frames of nothing after a key edge
 QUIESCE_IDLE = 4     # consecutive no-request frames that mean "I/O settled"
 QUIESCE_CAP = 3600   # a tap that never quiesces is a loud failure
-VSD_IMG_BIN = Path("/tmp/vsd_img")   # built by tools/build_vsd_host.sh
+VSD_IMG_BIN = Path(os.environ.get("VSD_IMG_BIN", "/tmp/vsd_img"))   # built by tools/build_vsd_host.sh
 NM_FALLBACK = "/opt/devkitpro/devkitARM/bin/arm-none-eabi-nm"
 
 
