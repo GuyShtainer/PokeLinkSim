@@ -130,7 +130,7 @@ step "baseline chain"
 rm -rf "/tmp/gate-tui-$LANE-baseline"
 "$PY" tools/pls_trade_chain.py --rom PokeLinkSim-vsd.gba --out "/tmp/gate-tui-$LANE-baseline" --baseline | tail -8
 step "baseline FireRed.sav == golden-sf/n1_B.sav (byte-exact)"
-cmp "/tmp/gate-tui-$LANE-baseline/saves_FireRed.post.sav" "$HOME/.cache/pokelinksim-vsd/golden-sf/n1_B.sav"
+cmp "/tmp/gate-tui-$LANE-baseline/saves_FireRed.sav.post.sav" "$HOME/.cache/pokelinksim-vsd/golden-sf/n1_B.sav"
 
 # 8. stack (rebuilds build/ and build_turbo/ with the call-graph flags; no -j: *.su races)
 stack() { # stack ELF BUILD_DIR MAKE_TARGET
