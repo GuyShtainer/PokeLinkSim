@@ -2,19 +2,28 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """pls_trade_chain.py -- scripted PokeLinkSim trade chains on the virtual SD (stock build).
 
-    pls_trade_chain.py --rom PokeLinkSim-vsd.gba --img card.img --out DIR \
-        --steps "w240,DOWN,A,@menu,..." [--counters] [--elf PATH]
-    pls_trade_chain.py --baseline --rom ... --img ... --out DIR --sav-check tools/sav_check
+    pls_trade_chain.py --rom PokeLinkSim-vsd.gba --card card --out DIR --steps "w240,@menu,..."
+        [--counters] [--check-saves] [--expect-swaps N --locs "A1,A2/B1,B2" | --expect-unchanged]
+    pls_trade_chain.py --baseline --rom PokeLinkSim-vsd.gba --out DIR
 
-Steps (comma separated):  wN = run N frames (no key) | KEY or KEY+KEY = one tap
-(A B SELECT START UP DOWN LEFT RIGHT L R) | @name = save DIR/name.png.
-Every step appends a line "idx step frames transactions_delta" to DIR/trace.txt (and
-stdout): a caption is a claim about pixels, so look at each PNG, not at this trace alone.
-Mode --baseline runs the plan's L1 baseline chain and checks the card with sav_check.
+Steps (comma separated):
+  wN          run N frames
+  KEY         one tap; KEY+KEY one chord (A B L R UP DOWN LEFT RIGHT START SELECT)
+  hN:KEY      hold KEY for N frames, then release
+  @name       save DIR/name.png
+  !readfail   from now on every SD read fails        !readok  reads work again
+Every step appends a line "idx step frames tx" to DIR/trace.txt (and stdout): a caption is a
+claim about pixels, so look at each PNG, not at this trace alone.
+
+--card {card,card-evo,card-rom} copies $HOME/.cache/pokelinksim-vsd/<card>.img to
+DIR/card.img and runs on the copy (tools/mk_card.sh builds the templates); --img runs on
+the given image in place. Exactly one of the two is required.
 """
 from __future__ import annotations
 
 import argparse
+import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -23,11 +32,18 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from vsd_run import Runner, RunnerError  # noqa: E402
 
-# Trade chain for the two real saves on the card: Menu > Trade > Emerald (1 party mon)
-# > FireRed (1 party mon) > confirm > commit. @-names are shots of that state.
+CARD_DIR = Path.home() / ".cache" / "pokelinksim-vsd"
+CARDS = ("card", "card-evo", "card-rom")
+# Files the app may rewrite in any run (folder changes persist last_dir).
+APP_FILES = ("/pokelinksim/log.txt", "/pokelinksim/settings.ini")
+HOLD_RE = re.compile(r"^h(\d+):(\S+)$")
+
+# Menu > Trade > Emerald (save 1, row 1) > FireRed (save 2, row 2) > confirm > commit, one
+# pair each (Emerald box1.0 <-> FireRed box1.1). Every flow-changing lane rewrites this.
 BASELINE_STEPS = (
-    "w240,@menu,DOWN,A,@save1_list,DOWN,A,@picker1,A,@picker1_added,START,@save2_list,"
-    "DOWN,DOWN,DOWN,A,@picker2,A,@picker2_added,START,w260,@confirm,A,w60,@trading,w900,@done"
+    "w240,@menu,DOWN,A,w120,@save1_list,DOWN,A,w120,@picker1,L,L,L,L,L,L,L,w30,A,A,"
+    "@picker1_added,START,w120,@save2_list,DOWN,DOWN,A,w120,@picker2,L,L,w30,RIGHT,A,A,"
+    "@picker2_added,START,w260,@confirm,A,w60,@trading,w900,@done"
 )
 
 
@@ -37,10 +53,19 @@ def run_steps(runner: Runner, steps: str, out: Path) -> list[str]:
     trace: list[str] = []
     for idx, step in enumerate(s for s in steps.split(",") if s):
         before_f, before_t = runner.frames, runner.counters["transactions"]
+        hold = HOLD_RE.match(step)
         if step.startswith("@"):
             runner.shot(out / f"{step[1:]}.png")
+        elif step == "!readfail":
+            runner.server.image.fail_reads_after = 0
+        elif step == "!readok":
+            runner.server.image.fail_reads_after = -1
         elif step[0] == "w" and step[1:].isdigit():
             runner.run(int(step[1:]))
+        elif hold:
+            runner.tap(hold.group(2), hold=int(hold.group(1)))
+        elif step.startswith("!"):
+            raise RunnerError(f"unknown ! token {step!r}")
         else:
             runner.tap(step)
         trace.append(f"{idx:3d} {step:14s} frames {runner.frames - before_f:5d} "
@@ -55,81 +80,176 @@ def sav_check(tool: Path, data: bytes, work: Path) -> tuple[int, str]:
     return res.returncode, res.stdout
 
 
-def mons(report: str) -> list[str]:
-    """The party/box mon lines (loc species PID level OT) of a sav_check report."""
-    return [ln for ln in report.splitlines() if ln.startswith(("party", "box"))]
+def mons(report: str) -> dict[str, str]:
+    """{loc: PID} for the party/box mon lines of a sav_check report ("empty" if no PID)."""
+    found: dict[str, str] = {}
+    for ln in report.splitlines():
+        if ln.startswith(("party", "box")):
+            parts = ln.split()
+            found[parts[0]] = parts[2] if len(parts) > 2 else "empty"
+    return found
 
 
-def swap_is_exact(rep_pre: dict[str, str], rep_post: dict[str, str]) -> bool:
-    """True when each save lost exactly one mon and gained exactly one, with PIDs crossed."""
-    def pid(line: str) -> str:
-        return line.split()[2]
-    names = ("Emerald", "FireRed")
-    gone = {n: [x for x in mons(rep_pre[n]) if x not in mons(rep_post[n])] for n in names}
-    new = {n: [x for x in mons(rep_post[n]) if x not in mons(rep_pre[n])] for n in names}
-    if not all(len(gone[n]) == 1 and len(new[n]) == 1 for n in names):
-        return False
-    return (pid(gone["Emerald"][0]) == pid(new["FireRed"][0])
-            and pid(gone["FireRed"][0]) == pid(new["Emerald"][0]))
+def card_paths(listing: str) -> set[str]:
+    """The file paths of a `vsd_img list` text (each line is "path size crc")."""
+    return {ln.rsplit(" ", 2)[0] for ln in listing.splitlines() if ln.strip()}
 
 
-def baseline(runner: Runner, out: Path, tool: Path) -> int:
-    """The L1 baseline: swap one mon Emerald<->FireRed, prove the card diff and the saves."""
-    runner.flush()
-    pre = {n: runner.cat(f"/saves/{n}.sav") for n in ("Emerald", "FireRed", "Ruby")}
-    trace = run_steps(runner, BASELINE_STEPS, out)
-    runner.flush()
-    changed = runner.report(
-        expect_changed={"/saves/Emerald.sav", "/saves/FireRed.sav", "/saves/Emerald.sav.bak",
-                        "/saves/FireRed.sav.bak", "/pokelinksim/log.txt"},
-        optional=())
-    listing = runner.listing()
-    post = {n: runner.cat(f"/saves/{n}.sav") for n in pre}
-    lines = trace + [f"card changed paths: {sorted(changed)}", "card listing:", listing]
-    rc = 0
-    rep_pre: dict[str, str] = {}
-    rep_post: dict[str, str] = {}
-    for name in ("Emerald", "FireRed"):
-        code_a, rep_pre[name] = sav_check(tool, pre[name], out / f"{name}.pre.sav")
-        code_b, rep_post[name] = sav_check(tool, post[name], out / f"{name}.post.sav")
-        before, after = mons(rep_pre[name]), mons(rep_post[name])
-        diff = [f"-{x}" for x in before if x not in after] + [f"+{x}" for x in after if x not in before]
-        lines.append(f"{name}: sav_check pre rc={code_a} post rc={code_b}; mon diff: {diff}")
-        (out / f"{name}.pre.txt").write_text(rep_pre[name])
-        (out / f"{name}.post.txt").write_text(rep_post[name])
-        rc |= code_a | code_b
-    swap_ok = swap_is_exact(rep_pre, rep_post)
-    bak_ok = all(runner.cat(f"/saves/{n}.sav.bak") == pre[n] for n in ("Emerald", "FireRed"))
-    lines.append(f"one mon swapped each way (PID match): {swap_ok}; .bak == pre-run save: {bak_ok}")
-    rc |= 0 if (swap_ok and bak_ok) else 1
-    lines.append(f"Ruby byte-identical: {pre['Ruby'] == post['Ruby']}")
-    rc |= 0 if pre["Ruby"] == post["Ruby"] else 1
-    (out / "trace.txt").write_text("\n".join(lines) + "\n")
-    print("\n".join(lines))
-    return rc
+def swaps_problems(pre_a: dict[str, str], pre_b: dict[str, str], post_a: dict[str, str],
+                   post_b: dict[str, str], locs_a: list[str], locs_b: list[str]) -> list[str]:
+    """Problems with an N-pair swap: crossed PIDs at the locs, every other mon unchanged."""
+    bad: list[str] = []
+    for i, (la, lb) in enumerate(zip(locs_a, locs_b)):
+        if post_a.get(la) != pre_b.get(lb) or pre_b.get(lb) is None:
+            bad.append(f"pair {i}: A {la} holds {post_a.get(la)}, expected B's {lb} {pre_b.get(lb)}")
+        if post_b.get(lb) != pre_a.get(la) or pre_a.get(la) is None:
+            bad.append(f"pair {i}: B {lb} holds {post_b.get(lb)}, expected A's {la} {pre_a.get(la)}")
+    for name, pre, post, locs in (("A", pre_a, post_a, locs_a), ("B", pre_b, post_b, locs_b)):
+        for loc in (set(pre) | set(post)) - set(locs):
+            if pre.get(loc) != post.get(loc):
+                bad.append(f"{name} {loc} changed outside the pairs: {pre.get(loc)} -> {post.get(loc)}")
+    return bad
 
 
-def main(argv: list[str]) -> int:
-    """CLI entry point."""
+def parse_locs(text: str, expect_n: int) -> tuple[list[str], list[str]]:
+    """Splits "A1,A2/B1,B2" into the two loc lists; each must hold at least `expect_n`."""
+    left, sep, right = text.partition("/")
+    locs_a = [x for x in left.split(",") if x]
+    locs_b = [x for x in right.split(",") if x]
+    if not sep or len(locs_a) < expect_n or len(locs_b) < expect_n:
+        raise RunnerError(f"--locs {text!r} needs 'A,..../B,...' with at least {expect_n} each")
+    return locs_a[:expect_n], locs_b[:expect_n]
+
+
+class Verifier:
+    """The pre-run snapshot of the card plus the post-run checks of one chain run."""
+
+    def __init__(self, runner: Runner, args: argparse.Namespace, out: Path) -> None:
+        self.runner, self.args, self.out = runner, args, out
+        runner.flush()
+        self.pre_paths = card_paths(runner.listing())
+        self.pre = {p: runner.cat(p) for p in sorted(self.pre_paths) if p.endswith(".sav")}
+        self.lines: list[str] = []
+        self.rc = 0
+
+    def _sav_reports(self, tag: str, data: dict[str, bytes]) -> dict[str, str]:
+        reports: dict[str, str] = {}
+        for path in (self.args.save_a, self.args.save_b):
+            name = path.strip("/").replace("/", "_")
+            code, rep = sav_check(self.args.sav_check, data[path], self.out / f"{name}.{tag}.sav")
+            (self.out / f"{name}.{tag}.txt").write_text(rep)
+            self.lines.append(f"{path}: sav_check {tag} rc={code}")
+            self.rc |= code
+            reports[path] = rep
+        return reports
+
+    def _fail(self, msg: str) -> None:
+        self.lines.append(f"FAIL: {msg}")
+        self.rc |= 1
+
+    def run_checks(self) -> int:
+        """Runs every requested post-run check; returns 0 only if all passed."""
+        args = self.args
+        self.runner.flush()
+        post_paths = card_paths(self.runner.listing())
+        post = {p: self.runner.cat(p) for p in sorted(self.pre)}
+        baks_pre = {p for p in self.pre_paths if p.endswith(".bak")}
+        baks_post = {p for p in post_paths if p.endswith(".bak")}
+        if args.check_saves:
+            pre_rep = self._sav_reports("pre", self.pre)
+            post_rep = self._sav_reports("post", post)
+        if args.expect_unchanged:
+            self._check_unchanged(post, post_paths, baks_pre, baks_post)
+        if args.expect_swaps:
+            if not args.check_saves:
+                self._fail("--expect-swaps needs --check-saves")
+            else:
+                self._check_swaps(pre_rep, post_rep, post, post_paths, baks_post)
+        return self.rc
+
+    def _check_unchanged(self, post: dict[str, bytes], post_paths: set[str],
+                         baks_pre: set[str], baks_post: set[str]) -> None:
+        self.runner.report(expect_changed=(), optional=APP_FILES)
+        changed = [p for p in self.pre if post.get(p) != self.pre[p]]
+        tmp = sorted(p for p in post_paths if p.endswith(".tmp"))
+        self.lines.append(f"unchanged: saves changed={changed} new .bak={sorted(baks_post - baks_pre)} .tmp={tmp}")
+        if changed or baks_post != baks_pre or tmp:
+            self._fail("a save changed, or a .bak/.tmp appeared")
+
+    def _check_swaps(self, pre_rep: dict[str, str], post_rep: dict[str, str],
+                     post: dict[str, bytes], post_paths: set[str], baks_post: set[str]) -> None:
+        a, b, args = self.args.save_a, self.args.save_b, self.args
+        locs_a, locs_b = parse_locs(args.locs or "", args.expect_swaps)
+        bad = swaps_problems(mons(pre_rep[a]), mons(pre_rep[b]), mons(post_rep[a]),
+                             mons(post_rep[b]), locs_a, locs_b)
+        want_baks = {a + ".bak", b + ".bak"}
+        self.runner.report(expect_changed={a, b} | want_baks, optional=APP_FILES)
+        if baks_post != want_baks:
+            bad.append(f".bak set {sorted(baks_post)} != {sorted(want_baks)}")
+        for path in (a, b):
+            if path + ".bak" in post_paths and self.runner.cat(path + ".bak") != self.pre[path]:
+                bad.append(f"{path}.bak differs from the pre-run save")
+        others = [p for p in self.pre if p not in (a, b) and post[p] != self.pre[p]]
+        if others:
+            bad.append(f"other saves changed: {others}")
+        self.lines.append(f"swaps: {args.expect_swaps} pair(s) {locs_a} <-> {locs_b}; problems={bad}")
+        if bad:
+            self._fail("swap check")
+
+
+def make_parser() -> argparse.ArgumentParser:
+    """The CLI definition."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("--rom", type=Path, required=True)
-    ap.add_argument("--img", type=Path, required=True)
+    ap.add_argument("--img", type=Path, help="run on this image in place (override of --card)")
+    ap.add_argument("--card", choices=CARDS, help="run on a copy of the named card template")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--steps", default="")
     ap.add_argument("--counters", action="store_true", help="print the final counters")
     ap.add_argument("--elf", type=Path)
     ap.add_argument("--baseline", action="store_true")
     ap.add_argument("--sav-check", type=Path, default=HERE / "sav_check")
-    args = ap.parse_args(argv)
-    runner = Runner(args.rom, args.img, elf=args.elf)
+    ap.add_argument("--save-a", default="/saves/Emerald.sav")
+    ap.add_argument("--save-b", default="/saves/FireRed.sav")
+    ap.add_argument("--check-saves", action="store_true")
+    ap.add_argument("--expect-swaps", type=int, default=0)
+    ap.add_argument("--locs", default="", help='sav_check locs "A1,A2/B1,B2"')
+    ap.add_argument("--expect-unchanged", action="store_true")
+    return ap
+
+
+def resolve_image(args: argparse.Namespace) -> Path:
+    """Returns the image to run on (copying a --card template into --out)."""
+    if args.img:
+        return args.img
+    if not args.card:
+        raise RunnerError("one of --card or --img is required")
+    src = CARD_DIR / f"{args.card}.img"
+    if not src.is_file():
+        raise RunnerError(f"{src} missing: run tools/mk_card.sh")
+    args.out.mkdir(parents=True, exist_ok=True)
+    dst = args.out / "card.img"
+    shutil.copyfile(src, dst)
+    return dst
+
+
+def main(argv: list[str]) -> int:
+    """CLI entry point."""
+    args = make_parser().parse_args(argv)
     if args.baseline:
-        return baseline(runner, args.out, args.sav_check)
+        args.steps = BASELINE_STEPS
+        args.card = args.card or (None if args.img else "card")
+        args.check_saves, args.expect_swaps, args.locs = True, 1, "box1.0/box1.1"
+    runner = Runner(args.rom, resolve_image(args), elf=args.elf)
+    verifier = Verifier(runner, args, args.out)
     trace = run_steps(runner, args.steps, args.out)
-    (args.out / "trace.txt").write_text("\n".join(trace) + "\n")
-    print("\n".join(trace))
+    rc = verifier.run_checks()
+    lines = trace + verifier.lines
+    (args.out / "trace.txt").write_text("\n".join(lines) + "\n")
+    print("\n".join(lines))
     if args.counters:
         print(f"counters: {runner.counters}")
-    return 0
+    return rc
 
 
 if __name__ == "__main__":
