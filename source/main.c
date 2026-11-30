@@ -2604,6 +2604,7 @@ static u32     s_fuse_crc = 0;           /* the CRC fuse_app_ok computed over [0
 static volatile uint16_t s_fuse_refused; /* 0, or FT_BOX_RENAME/CANT + 1: the case-5/6 box fuse_locate showed */
 static volatile uint32_t s_fuse_uvold;   /* 0 none, 1 Unverified drew "Old file may be gone.", 2 drew the plain line */
 static volatile uint16_t s_fuse_done;    /* 0 idle, 1 running, 2 finished: the emulator chains wait on it */
+static volatile uint16_t s_exact_res;    /* emulator witness: 0 none, else 1 + ExactRes of the last check */
 static FuseResult s_fuse_res;            /* the last fuse result (E2 peeks it by symbol) */
 
 /* g_save lent to the fuse screens. g_loaded / g_loaded_side / s_pvalid name its old owner: clear them. */
@@ -2687,6 +2688,7 @@ static void art_rom_start_dir(void) {      /* the current ROM's folder, else the
  * Screens are drawn only between chunks (the OS-mode rule); romart_read_raw is the same SD read the art
  * and the fuse copy loop use. EX_READ = the read failed or no scratch (caller shows its own failure). */
 typedef enum { EX_YES, EX_NO, EX_READ } ExactRes;
+static ExactRes exact_done(ExactRes r) { s_exact_res = (uint16_t)(1u + (unsigned)r); return r; }
 #define EXACT_CHUNK 0x8000u
 static void exact_progress(uint32_t done) {
   char l[FT_LINE_MAX];
@@ -2700,16 +2702,17 @@ static ExactRes rom_exact(void) {
   uint8_t* buf = app_borrow_save(&cap);
   char code[4];
   uint8_t rev = 0;
-  if (buf == NULL || cap < EXACT_CHUNK) return EX_READ;
-  if (romart_size() != FUSE_ROM_BYTES) return EX_NO;
+  if (buf == NULL || cap < EXACT_CHUNK) return exact_done(EX_READ);
+  if (romart_size() != FUSE_ROM_BYTES) return exact_done(EX_NO);
   for (uint32_t off = 0; off < FUSE_ROM_BYTES; off += EXACT_CHUNK) {
     if ((off & 0x7FFFFu) == 0) exact_progress(off);        /* every 512 KiB, between chunks */
-    if (!romart_read_raw(off, buf, EXACT_CHUNK)) return EX_READ;
+    if (!romart_read_raw(off, buf, EXACT_CHUNK)) return exact_done(EX_READ);
     if (off == 0) { memcpy(code, buf + 0xAC, 4); rev = buf[0xBC]; }
     crc = fuse_crc32_fast(crc, buf, EXACT_CHUNK);
   }
-  log_line("exact check: %s", rom_known_match(code, rev, crc) ? "known" : "not known");
-  return rom_known_match(code, rev, crc) ? EX_YES : EX_NO;
+  bool known = rom_known_match(code, rev, crc);
+  log_line("exact check: %s", known ? "known" : "not known");
+  return exact_done(known ? EX_YES : EX_NO);
 }
 static void not_exact_box(void) {
   const FtBox* b = &ft_box[FT_BOX_NOT_EXACT];

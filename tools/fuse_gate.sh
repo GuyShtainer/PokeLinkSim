@@ -221,7 +221,7 @@ make VSD=1 BUILD=build-vsd-pr PROJ=PokeLinkSim-vsd-pr EXTRA_DEFS=-DROM_KNOWN_PLA
 if FUSE_E2_STEM=PokeLinkSim-vsd-pr "$PY" tools/fuse_e2.py --out "$SCR/e5pr" --only e5 > "$SCR/e5pr.log" 2>&1; then
   echo "planted-red E5 stayed GREEN"; false
 fi
-grep -q '^  FAIL flipped game as the Art ROM' "$SCR/e5pr.log" || { echo "planted-red E5 did not fail the fuse case"; false; }
+grep -q '^  FAIL fusing the flipped game' "$SCR/e5pr.log" || { echo "planted-red E5 did not fail the fuse case"; false; }
 grep -q '^  FAIL picking the flipped game' "$SCR/e5pr.log" || { echo "planted-red E5 did not fail the Art ROM case"; false; }
 E5_PR="$(grep -m1 '^E5 CASES' "$SCR/e5pr.log")"
 rm -rf build-vsd-pr PokeLinkSim-vsd-pr.elf PokeLinkSim-vsd-pr.gba PokeLinkSim-vsd-pr.map

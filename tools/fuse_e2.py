@@ -238,26 +238,26 @@ def e5() -> tuple[int, int]:
         good += check(name, ok, detail)
 
     img = card("e5a", "Emerald", "--pat", "--flip")
-    steps = (NAV + f",A,w1500,@fuse_checking,w{EXW},@fuse_not_exact,A,w120,peek32:s_fuse_done+0:done,B,w60,@fuse_not_exact_back")
+    steps = (NAV + f",A,w1500,@fuse_checking,w{EXW},@fuse_not_exact,peek32:s_exact_res+0:ex,A,w120,peek32:s_fuse_done+0:done,B,w60,@fuse_not_exact_back")
     rc, out = chain(img, steps, "e5-fuse", unchanged=True)
-    case("flipped game as the Art ROM: Checking, then Not an exact dump; no run started; card diff = log only",
-         rc == 0 and (peek(out, "done") & 0xFFFF) == 0)
+    case("fusing the flipped game: Checking, then Not an exact dump; no run started; card diff = log only",
+         rc == 0 and (peek(out, "done") & 0xFFFF) == 0 and (peek(out, "ex") & 0xFFFF) == 2)
     drop(img)
     img = card("e5b", "Emerald", "--flip")        # no Art ROM yet, so an accepted pick would change settings.ini
     sh("sh", "-c", f"printf 'last_dir=/saves\\n' > {W}/s.ini && {VI} patch {img} /pokelinksim/settings.ini {W}/s.ini")
-    steps = (NAV + f",UP,w30,A,w100,DOWN,DOWN,DOWN,A,w60,@artrom_pick_flipped,DOWN,n:A,w{EXW},@artrom_not_exact,B,w60,@artrom_after_box")
+    steps = (NAV + f",UP,w30,A,w100,DOWN,DOWN,DOWN,A,w60,@artrom_pick_flipped,DOWN,n:A,w{EXW},@artrom_not_exact,peek32:s_exact_res+0:ex,B,w60,@artrom_after_box")
     rc, out = chain(img, steps, "e5-artrom", unchanged=True)
     ini = cat(img, "/pokelinksim/settings.ini").decode("latin-1")
     case("picking the flipped game as the Art ROM: Not an exact dump box; nothing saved (card diff = log only, no art_rom=)",
-         rc == 0 and "art_rom=" not in ini)
+         rc == 0 and "art_rom=" not in ini and (peek(out, "ex") & 0xFFFF) == 2)
     drop(img)
     img = card("e5c", "Emerald")                  # no Art ROM yet: pick the unmodified game, it is accepted and saved
     sh("sh", "-c", f"printf 'last_dir=/saves\\n' > {W}/s.ini && {VI} patch {img} /pokelinksim/settings.ini {W}/s.ini")
-    steps = (NAV + f",UP,w30,A,w100,DOWN,DOWN,DOWN,A,w60,@artrom_pick_ok_list,DOWN,n:A,w{EXW},@artrom_exact_ok")
+    steps = (NAV + f",UP,w30,A,w100,DOWN,DOWN,DOWN,A,w60,@artrom_pick_ok_list,DOWN,n:A,w{EXW},@artrom_exact_ok,peek32:s_exact_res+0:ex")
     rc, out = chain(img, steps, "e5-artrom-ok")
     ini = cat(img, "/pokelinksim/settings.ini").decode("latin-1")
     case("picking the unmodified game as the Art ROM: accepted and saved (settings.ini has art_rom=/roms/Emerald.gba)",
-         rc == 0 and "art_rom=/roms/Emerald.gba" in ini)
+         rc == 0 and "art_rom=/roms/Emerald.gba" in ini and (peek(out, "ex") & 0xFFFF) == 1)
     drop(img)
     print(f"E5 CASES {good}/{total}")
     return good, total
@@ -274,7 +274,7 @@ def e4() -> tuple[int, int]:
 
     img = card("e4a", "Emerald", mb=32)
     rc, out = chain(img, RUN + ",@fuse_needs,A,w60,@fuse_needs_after_a,peek32:s_fuse_done+0:done", "e4-needs", unchanged=True)
-    case("32 MB card -> Needs ... free, A does nothing (diff = log only, no run started)", rc == 0 and (peek(out, "done") & 0xFFFF) == 0)
+    case("32 MB card -> Needs ... free, A does nothing (diff = log only, no run started)", rc == 0 and (peek(out, "done") & 0xFFFF) == 0 and (peek(out, "ex") & 0xFFFF) == 2)
     drop(img)
     old = W / "old-emerald.gba"
     old.write_bytes(script_fuse("Emerald").read_bytes())
