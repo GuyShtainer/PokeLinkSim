@@ -49,6 +49,7 @@ int main(void) {
     ft_keep_3, ft_delete_old_a, ft_delete_q, ft_makes, ft_rereading, ft_ok_1, ft_ok_2, ft_ok_3, ft_ok_keep,
     ft_ok_cache, ft_stopped, ft_frag_1, ft_phase[0], ft_phase[1], ft_phase[2], ft_phase[3] };
   for (unsigned i = 0; i < sizeof fx / sizeof fx[0]; i++) lim(fx[i], FT_BODY_MAX, "fixed line");
+  lim(ft_uv_old_gone, FT_BODY_MAX, "uv old gone");
   for (int i = 1; i < 4; i++) lim(ft_uv_why[i], FT_BODY_MAX, "uv why");
   line_sub(ft_uv_why[4], "uv sample (name only)");
   check(strlen(ft_hint_fuse_l) + 1 + strlen(ft_hint_back_r) <= FT_HINT_MAX, "hint fuse/back");

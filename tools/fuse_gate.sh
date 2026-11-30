@@ -37,7 +37,7 @@ trap 'red' ERR
 step() { STEP="$1"; echo "=== $1"; }
 MINCASES=30
 FUSESD_CASES=152   # host_fusesd: the exact case total (n/n); a case lost to a silent return is RED
-FUSETEXT_CASES=139 # host_fuse_text: the exact case total
+FUSETEXT_CASES=140 # host_fuse_text: the exact case total
 FWRITE_MAIN=2      # grep -c f_write source/main.c on main (the fuse writes live in fuse_sd.c)
 EWRAM_FREE_STOCK=2720 # EWRAM free on the stock ELF, +-8 B (no new EWRAM)
 FUSESD_TIMEOUT=900 # seconds; a hang is RED

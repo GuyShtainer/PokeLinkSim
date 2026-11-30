@@ -3041,9 +3041,14 @@ static void fuse_draw_ok(const FuseBuf* b, const FuseResult* r) {
   if (!r->pat_cleared) fuse_body(6, UI_WARN, ft_ok_cache);
 }
 
-static void fuse_draw_unverified(const FuseResult* r) {
+static void fuse_draw_unverified(const FuseResult* r, bool old) {
+  const FtBox* bx = &ft_body[FT_BODY_UNVERIFIED];
   char l[FT_LINE_MAX];
-  fuse_body_lines(&ft_body[FT_BODY_UNVERIFIED], 0);
+  assert(bx->n == 4);
+  fuse_body(0, UI_TEXT, bx->lines[0]);
+  fuse_body(1, old ? UI_WARN : UI_TEXT, old ? ft_uv_old_gone : bx->lines[1]);
+  fuse_body(2, UI_TEXT, bx->lines[2]);
+  fuse_body(3, UI_TEXT, bx->lines[3]);
   if (r->why == UV_SAMPLE) ft_line_resample(l, r->fail_at);
   else snprintf(l, sizeof l, "%s", ft_uv_why[r->why <= UV_SAMPLE ? r->why : 0]);
   fuse_body(5, UI_WARN, l);
@@ -3065,12 +3070,12 @@ static void fuse_draw_fail(const FuseResult* r) {
   fuse_body_lines(&ft_body[FT_BODY_NOTHING], row);
 }
 
-static void fuse_result_screen(const FuseBuf* b, const FuseResult* r) {
+static void fuse_result_screen(const FuseBuf* b, const FuseResult* r, bool old) {
   assert(b != NULL && r != NULL);
   ui_clear(); ui_app_bar(ft_title_fuse, NULL);
   switch (r->st) {
     case FU_OK:          fuse_draw_ok(b, r); break;
-    case FU_UNVERIFIED:  fuse_draw_unverified(r); break;
+    case FU_UNVERIFIED:  fuse_draw_unverified(r, old); break;
     case FU_SHARED_CHAIN: fuse_body_lines(&ft_body[FT_BODY_SHARED], 0); break;
     case FU_SWAP:
       fuse_body(0, UI_WARN, FUSE_SWAP_LINE1); fuse_body(1, UI_TEXT, FUSE_SWAP_LINE2);
@@ -3121,10 +3126,10 @@ static void fuse_flow(void) {
     FuseProbe pr = fuse_prepare(b, &pl);
     if (pr == FP_NOT_ROM) { show_msg("Not a supported", "Pokemon ROM"); ui_hint_bar(NULL, ft_hint_back_r); (void)wait_keys(KEY_B); }
     else if (pr == FP_CLEAN) (void)box_wait(FT_BOX_CLEAN, NULL, false);
-    else if (pr == FP_OTHER) { FuseResult r = { FU_PLAN, 0, false, 0, 0, 0 }; fuse_result_screen(b, &r); }
+    else if (pr == FP_OTHER) { FuseResult r = { FU_PLAN, 0, false, 0, 0, 0 }; fuse_result_screen(b, &r, false); }
     else if (fuse_confirm(b, &pl, old)) {
       (void)fuse_run(b, &pl, buf, &s_fuse_res);
-      fuse_result_screen(b, &s_fuse_res);
+      fuse_result_screen(b, &s_fuse_res, old);
     }
   }
   if (romart_status() != RA_OK) art_attach();     /* the engine's remount can drop the open Art ROM */

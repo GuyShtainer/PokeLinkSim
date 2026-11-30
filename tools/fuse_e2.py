@@ -205,8 +205,9 @@ def e3() -> tuple[int, int]:
     why = (peek(out, "st") >> 8) & 0xFF
     case("lie_after on the swap -> Unverified (why = fuse.tmp still there), fuse.tmp kept, .pat still listed",
          rc == 0 and (peek(out, "st") & 0xFF) == FU["UNVERIFIED"] and why == 2
-         and "fuse.tmp" in ls(img, "/pokelinksim") and "PokeLinkSim.pat" in ls(img, "/PATCH"),
-         f"why={why} old_output_kept={old_kept} (the unlink landed, the rename lied: screen text says 'Nothing was deleted')")
+         and "fuse.tmp" in ls(img, "/pokelinksim") and "PokeLinkSim.pat" in ls(img, "/PATCH")
+         and old_kept is False,
+         f"why={why} old_output_kept={old_kept} (the unlink landed, the rename lied: screen line 2 says 'Old file may be gone.')")
     drop(img)
     emerald.unlink(missing_ok=True)
     img = card("e3f", "Emerald", "--pat")
