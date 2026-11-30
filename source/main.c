@@ -1810,6 +1810,7 @@ static void tp_full(TpCtx* c) {
   if (st->single) dl[0] = 0;                         /* no DONE tab in single-pick */
   bool ready = tpick_done_ready(st);
   ui_clear();
+  tp_panel(c);   /* 509 F1: before the wallpaper, so the wallpaper's arena take comes last; it clips to x>=78 */
   boxview_wallpaper(c->wp[st->box]);
   if (c->party_open) boxview_banner_right(bn, BP_PANEL_X1 + 1);   /* the panel hides the bar's left part */
   else boxview_banner(bn);
@@ -1825,7 +1826,6 @@ static void tp_full(TpCtx* c) {
     boxview_tab_done(false, dl, ready);
   }
   c->party_drawn = c->party_open;
-  tp_panel(c);
   tp_footer(c);
   if (st->focus == TF_MENU) tp_menu(c);
 }
@@ -1959,6 +1959,7 @@ static bool trade_pick_one(int side, const TradeLoc* edit_loc, TradeLoc* out_loc
   assert(out_loc && out_sp && out_lv);
   if (!tp_load_side(&c, side, edit_loc)) return false;
   boxoam_enter();
+  boxview_trade_forget();
   tp_load_box(&c);
   int done = 0, tick = 0, frame = 0, bob = 0;
   tp_render(&c, TP_D_GRID);
@@ -1975,6 +1976,7 @@ static bool trade_pick_one(int side, const TradeLoc* edit_loc, TradeLoc* out_loc
     if (dirty) { tp_render(&c, dirty); if (act == TA_LOAD_BOX) { tick = 0; } }
   }
   boxoam_exit();
+  boxview_trade_forget();
   if (done != 1 || c.st.n != 1) return false;
   *out_loc = c.st.locs[0];
   *out_sp = c.st.sp[0];
