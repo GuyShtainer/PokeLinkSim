@@ -2600,6 +2600,7 @@ extern const u8 __rom_end__[];
 static FATFS*  s_fs = NULL;              /* set right after the stock main's f_mount */
 static int8_t  s_fuse_ok = -1;           /* fuse_app_ok cache for the whole boot: -1 unknown, 0 bad, 1 ok */
 static u32     s_fuse_crc = 0;           /* the CRC fuse_app_ok computed over [0, app_len) */
+static volatile uint16_t s_fuse_refused; /* 0, or FT_BOX_RENAME/CANT + 1: the case-5/6 box fuse_locate showed */
 static volatile uint16_t s_fuse_done;    /* 0 idle, 1 running, 2 finished: the emulator chains wait on it */
 static FuseResult s_fuse_res;            /* the last fuse result (E2 peeks it by symbol) */
 
@@ -2845,6 +2846,7 @@ static bool fuse_out_path(FuseBuf* b) {
 static bool fuse_locate(const FuseApp* fa, FuseBuf* b, bool* old) {
   assert(fa != NULL && b != NULL && old != NULL);
   s_loc_fa = fa;
+  s_fuse_refused = 0;
   if (fuse_sd_find_hint(fa, b->app_path) != FU_OK) {
     if (box_wait(FT_BOX_WHICH, NULL, true) & KEY_B) return false;
     if (pick_gba(b->app_path, ft_foot_pick, false, dir_exists(APP_DIR) ? APP_DIR : "/", accept_app) != PG_PICK)
@@ -2853,7 +2855,10 @@ static bool fuse_locate(const FuseApp* fa, FuseBuf* b, bool* old) {
   if (!fuse_out_path(b)) return false;
   *old = false;
   if (!fuse_sd_out_ok(b->out, b->app_path, old)) {
-    (void)box_wait(strcasecmp(b->out, b->app_path) == 0 ? FT_BOX_RENAME : FT_BOX_CANT, NULL, false);
+    FtBoxId box = strcasecmp(b->out, b->app_path) == 0 ? FT_BOX_RENAME : FT_BOX_CANT;
+    s_fuse_refused = (uint16_t)(box + 1);
+    log_line("fuse: refused %s (box %d)", b->out, (int)box);
+    (void)box_wait(box, NULL, false);
     return false;
   }
   log_line("fuse: app %s -> out %s (old=%d)", b->app_path, b->out, (int)*old);

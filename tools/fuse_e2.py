@@ -147,13 +147,16 @@ PICK = ",A,w100,B,w60"          # the info box A, the picker (starts in /pokelin
 def e2b() -> int:
     print("== E2b locate")
     good = 0
-    img = card("e2b1", "Emerald", "--no-recent")
-    steps = (NAV + ",A,w200,@fuse_pick_app" + PICK + ",@fuse_pick_root,DOWN,DOWN,A,w60,@fuse_pick_gba,DOWN,A,w200,@fuse_confirm_picked")
-    rc, out = chain(img, steps, "e2b-nohint", unchanged=True)
-    good += check("no hint: box, picker, /gba pick -> Confirm (card diff = log only)", rc == 0)
+    img = card("e2b1", "Emerald", "--no-recent", "--app", "/pokelinksim/PokeLinkSim-artless.gba")
+    steps = (NAV + ",A,w200,@fuse_pick_app,A,w100,@fuse_pick_gba,DOWN,A,w200,@fuse_confirm_picked,A,w60,"
+             + DONE + ",@fuse_ok_picked," + PEEK)
+    rc, out = chain(img, steps, "e2b-nohint")
+    good += check("no hint: box, picker in /pokelinksim, pick the started file -> Confirm -> fused next to it",
+                  rc == 0 and (peek(out, "st") & 0xFF) == FU["OK"]
+                  and cat(img, "/pokelinksim/PokeLinkSim.gba") == script_fuse("Emerald").read_bytes())
     drop(img)
     img = card("e2b2", "Emerald", "--recent", "/roms/Emerald.gba")
-    steps = (NAV + ",A,w200,@fuse_pick_app_hint" + PICK + ",DOWN,DOWN,DOWN,A,w60,DOWN,A,w100,@fuse_not_app,A,w60,@fuse_not_app_back")
+    steps = (NAV + ",A,w200,@fuse_pick_app_hint" + PICK + ",@fuse_pick_root,DOWN,DOWN,DOWN,A,w60,DOWN,A,w100,@fuse_not_app,A,w60,@fuse_not_app_back")
     rc, out = chain(img, steps, "e2b-badhint", unchanged=True)
     good += check("hint = the ROM: same box; picking the ROM -> Not this app's file (card diff = log only)", rc == 0)
     drop(img)
@@ -252,14 +255,15 @@ def e4() -> tuple[int, int]:
     case("fused image -> row Already fused, A -> info box, Art ROM row Built in (by eye)", rc == 0)
     drop(img)
     img = card("e4d", "Emerald", "--app", "/gba/PokeLinkSim.gba")
-    rc, out = chain(img, RUN.replace("w200", "w250") + ",@fuse_rename_first", "e4-rename", unchanged=True)
-    case("running file named PokeLinkSim.gba -> Rename this file first (diff = log only)", rc == 0)
+    rc, out = chain(img, RUN.replace("w200", "w250") + ",@fuse_rename_first,peek32:s_fuse_refused+0:ref", "e4-rename", unchanged=True)
+    case("running file named PokeLinkSim.gba -> Rename this file first (diff = log only)",
+         rc == 0 and (peek(out, "ref") & 0xFFFF) == 6)
     drop(img)
     img = card("e4e", "Emerald", "--old", str(VSD_GBA))
     before = cat(img, "/gba/PokeLinkSim.gba")
-    rc, out = chain(img, RUN + ",@fuse_cant_replace", "e4-cant", unchanged=True)
+    rc, out = chain(img, RUN + ",@fuse_cant_replace,peek32:s_fuse_refused+0:ref", "e4-cant", unchanged=True)
     case("an artless-sized old PokeLinkSim.gba -> Can't replace that file; old file byte-identical (diff = log only)",
-         rc == 0 and cat(img, "/gba/PokeLinkSim.gba") == before == VSD_GBA.read_bytes())
+         rc == 0 and (peek(out, "ref") & 0xFFFF) == 7 and cat(img, "/gba/PokeLinkSim.gba") == before == VSD_GBA.read_bytes())
     drop(img)
     return good, total
 
