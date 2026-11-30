@@ -26,6 +26,13 @@ typedef enum { RA_NONE = 0, RA_OK, RA_MISSING, RA_UNSUPPORTED } RaStatus;
  * retail Pokemon ROM) and no file open. */
 bool romart_open(const char* path);
 void romart_close(void);
+/* The ROM appended to this image (fuse): same readers, memcpy reads; false = not fused or not a pinned retail ROM. */
+bool romart_open_fused(void);
+bool romart_is_fused(void);                    /* RA_OK and read from the built-in ROM */
+/* Raw file-mode read for the fuse writer; false when fused or not RA_OK. Main loop only (FatFs). */
+bool romart_read_raw(uint32_t off, void* dst, uint32_t len);
+uint32_t romart_size(void);                    /* open ROM's byte size, 0 unless RA_OK */
+const char* romart_game(void);                 /* "Emerald".."LeafGreen" while RA_OK, else "" */
 RaStatus romart_status(void);
 /* "none" / "missing" / "unsupported" / e.g. "Emerald BPEE0" (static string). */
 const char* romart_label(void);

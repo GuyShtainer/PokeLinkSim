@@ -18,6 +18,7 @@
 #include "rom_wallpaper.h"
 #include "rom_hand.h"
 #include "rom_art.h"
+#include "fused_rom.h"
 
 #define RA_ROWS      440     /* rom_mon's table rows (species 0..411, Egg 412, Unown B..) */
 #define RA_EGG_ROW   412
@@ -30,6 +31,9 @@ static FIL       s_fil;
  * 15 fragments, EWRAM; a ROM more fragmented than that keeps the (correct, slower) chain walk. */
 static uint32_t  s_cltbl[32] __attribute__((section(".sbss")));
 static bool      s_fil_open = false;
+static bool      s_fused = false;    /* ROM read from the appended image (fused_rom_read), no FIL */
+/* "A ROM is open": a FatFs file or the fused window. Every assert that used to name s_fil_open asks this. */
+static bool ra_live(void) { return s_fil_open || s_fused; }
 static RomCtx    s_rc;
 static RomMon    s_rm;
 static RomWallpaper s_rw;
@@ -51,7 +55,7 @@ static bool romart_read_cb(void* ctx, uint32_t off, void* dst, uint32_t len) {
   (void)ctx;
   assert(dst != 0);
   assert(!s_fil_open || s_fil.cltbl == 0 || s_fil.cltbl == s_cltbl);   /* link map is ours or absent */
-  assert(s_fil_open || s_status != RA_OK);                             /* RA_OK implies the file is open */
+  assert(ra_live() || s_status != RA_OK);                              /* RA_OK implies a ROM is open */
   if (!s_fil_open || !dst || len == 0) return false;
   UINT br = 0;
   if (off != (uint32_t)f_tell(&s_fil) && f_lseek(&s_fil, off) != FR_OK) return false;
@@ -61,13 +65,13 @@ static bool romart_read_cb(void* ctx, uint32_t off, void* dst, uint32_t len) {
 
 RaStatus romart_status(void) {
   assert(s_status >= RA_NONE && s_status <= RA_UNSUPPORTED);
-  assert(s_status != RA_OK || s_fil_open);
+  assert(s_status != RA_OK || ra_live());
   return s_status;
 }
 const char* romart_label(void) {
   assert(s_status >= RA_NONE && s_status <= RA_UNSUPPORTED);
   assert(s_label[sizeof s_label - 1] == 0);                 /* always NUL-terminated */
-  assert(s_status != RA_OK || s_fil_open);
+  assert(s_status != RA_OK || ra_live());
   switch (s_status) {
     case RA_OK:          return s_label;
     case RA_MISSING:     return "missing";
@@ -79,6 +83,7 @@ const char* romart_label(void) {
 void romart_close(void) {
   assert(s_status >= RA_NONE && s_status <= RA_UNSUPPORTED);
   if (artbuf_holder() == AB_WALLPAPER) artbuf_give(AB_WALLPAPER);   /* drop the staged wallpaper */
+  s_fused = false;
   if (s_fil_open) { (void)f_close(&s_fil); s_fil_open = false; }   /* read-only handle: nothing to flush, a close error is moot */
   memset(&s_rc, 0, sizeof s_rc);
   memset(&s_rm, 0, sizeof s_rm);
@@ -86,7 +91,7 @@ void romart_close(void) {
   memset(&s_rh, 0, sizeof s_rh);
   s_status = RA_NONE;
   strcpy(s_label, "none");
-  assert(!s_fil_open && s_status == RA_NONE);              /* postcondition: fully closed */
+  assert(!ra_live() && s_status == RA_NONE);              /* postcondition: fully closed */
 }
 
 static const char* kind_name(RomKind k) {
@@ -99,7 +104,7 @@ static const char* kind_name(RomKind k) {
 
 /* Open the optional assets and read the whole icon index once. False = no usable icons. */
 static bool open_assets(void) {
-  assert(s_fil_open && s_status == RA_NONE);          /* called mid-open: file open, status not yet OK */
+  assert(ra_live() && s_status == RA_NONE);           /* called mid-open: ROM open, status not yet OK */
   assert(sizeof s_off / sizeof s_off[0] == RA_ROWS && sizeof s_palid == RA_ROWS);
   if (!rom_mon_open(&s_rm, &s_rc)) return false;      /* only after rom_open returned true */
   int bad = 0;
@@ -114,7 +119,7 @@ static bool open_assets(void) {
 bool romart_open(const char* path) {
   assert(path != 0);
   romart_close();
-  assert(s_status == RA_NONE && !s_fil_open);
+  assert(s_status == RA_NONE && !ra_live());
   if (!path || !path[0]) return false;
   if (f_open(&s_fil, path, FA_READ) != FR_OK) { s_status = RA_MISSING; log_line("romart: cannot open %s", path); return false; }
   s_fil_open = true;
@@ -132,10 +137,40 @@ bool romart_open(const char* path) {
     return false;
   }
   s_status = RA_OK;
-  assert(s_fil_open);
+  assert(ra_live());
   (void)sniprintf(s_label, sizeof(s_label), "%s %s%u", kind_name(s_rc.kind), s_rc.code, (unsigned)s_rc.version);
   return true;
 }
+
+/* The appended ROM as the art source (fuse): no file, no FatFs; reads are memcpys out of the cart window.
+ * False leaves nothing open and the status RA_UNSUPPORTED (a record that does not hold a pinned retail ROM). */
+bool romart_open_fused(void) {
+  romart_close();
+  assert(s_status == RA_NONE && !ra_live());
+  uint32_t size = 0;
+  if (!fused_rom_present(&size)) return false;
+  s_fused = true;
+  if (!rom_open(&s_rc, fused_rom_read, 0, size) || !open_assets()) {
+    log_line("romart: fused ROM is not a supported Pokemon ROM");
+    romart_close();
+    s_status = RA_UNSUPPORTED;
+    return false;
+  }
+  s_status = RA_OK;
+  assert(ra_live());
+  (void)sniprintf(s_label, sizeof(s_label), "%s %s%u", kind_name(s_rc.kind), s_rc.code, (unsigned)s_rc.version);
+  return true;
+}
+bool romart_is_fused(void) { return s_fused && s_status == RA_OK; }
+
+/* Raw ROM bytes, file mode only: the fuse writer (F3) and nothing else; false when fused or not RA_OK. */
+bool romart_read_raw(uint32_t off, void* dst, uint32_t len) {
+  assert(dst != 0);
+  if (s_status != RA_OK || s_fused || !dst || len == 0) return false;
+  return romart_read_cb(0, off, dst, len);
+}
+uint32_t romart_size(void) { return s_status == RA_OK ? s_rc.size : 0; }
+const char* romart_game(void) { return s_status == RA_OK ? rom_kind_name(s_rc.kind) : ""; }
 
 uint8_t* romart_stage(void) {
   assert(((uintptr_t)s_stage & 3u) == 0);               /* word-aligned for the DMA read path */
@@ -149,7 +184,7 @@ uint8_t* romart_stage1(void) {
 }
 const RomCtx* romart_ctx(void) {
   assert(s_status >= RA_NONE && s_status <= RA_UNSUPPORTED);
-  assert(s_status != RA_OK || s_fil_open);
+  assert(s_status != RA_OK || ra_live());
   return (s_status == RA_OK) ? &s_rc : 0;
 }
 
@@ -230,7 +265,7 @@ bool romart_hand(uint8_t dst[512], uint16_t pal[16]) {
   assert(dst != 0 && pal != 0);
   assert(s_status >= RA_NONE && s_status <= RA_UNSUPPORTED);
   if (s_status != RA_OK || !rom_hand_have(&s_rh)) return false;
-  assert(s_fil_open);
+  assert(ra_live());
   if (!rom_hand_frame(&s_rh, ROM_HAND_FRAME_CURSOR, dst) || !rom_hand_pal(&s_rh, pal)) {
     log_line("romart: hand read unstable");
     return false;
@@ -380,7 +415,7 @@ static uint8_t* wp_acquire(int wp) {
 bool romart_wallpaper_draw(int wp, int x, int y, int w, int h) {
   assert(w >= 0 && h >= 0);
   assert(s_status >= RA_NONE && s_status <= RA_UNSUPPORTED);
-  assert(!s_rw.ok || s_fil_open);                       /* wallpaper data implies an open ROM */
+  assert(!s_rw.ok || ra_live());                       /* wallpaper data implies an open ROM */
   if (wp < 0 || wp >= ROM_WP_COUNT || s_status != RA_OK || !s_rw.ok) return false;   /* Walda ids -> grass */
   int cx0 = x > BV_WP_X ? x : BV_WP_X, cy0 = y > BV_WP_Y ? y : BV_WP_Y;
   int cx1 = x + w < BV_WP_X + BV_WP_W ? x + w : BV_WP_X + BV_WP_W;
