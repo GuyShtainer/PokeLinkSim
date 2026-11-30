@@ -8,6 +8,9 @@
 
 .SUFFIXES:
 
+# A failed stamp must leave no .gba behind (tools/stamp_app_crc.py).
+.DELETE_ON_ERROR:
+
 export TONCLIB := ${DEVKITPRO}/libtonc
 
 export PATH := $(DEVKITARM)/bin:$(PATH)
@@ -27,6 +30,7 @@ export OBJCOPY := $(PREFIX)objcopy
 	@$(OBJCOPY) -O binary $< $@
 	@echo built ... $(notdir $@)
 	@gbafix $@ -t$(TITLE)
+	$(if $(filter 0,$(STAMP)),,@python3 -I $(TOPDIR)/tools/stamp_app_crc.py $@)
 
 %.mb.elf :
 	@echo Linking multiboot
@@ -74,6 +78,9 @@ export PATH := $(DEVKITARM)/bin:$(PATH)
 # === PROJECT DETAILS =================================================
 
 export PROJ := PokeLinkSim
+# ?= : the sub-make runs in build/ and must keep the top-level value it inherits
+TOPDIR ?= $(CURDIR)
+export TOPDIR
 TITLE       := PokeLinkSim
 
 LIBS        := -ltonc
@@ -100,6 +107,8 @@ CFLAGS := -mcpu=arm7tdmi -mtune=arm7tdmi -O2 -DFLASHCARTIO_ED_ENABLE=1 -DFLASHCA
 CFLAGS += -Wall
 CFLAGS += $(INCLUDE)
 CFLAGS += -ffast-math -fno-strict-aliasing
+# build counter: only moves the stamp CRC (make clean; make PLS_STAMP_SALT=1 on a collision)
+CFLAGS += -DPLS_STAMP_SALT=$(or $(PLS_STAMP_SALT),0)
 CFLAGS += $(EXTRA_DEFS)          # extra -D / -Wno flags (the `turbo` target sets these)
 
 CXXFLAGS := $(CFLAGS) -fno-rtti -fno-exceptions
