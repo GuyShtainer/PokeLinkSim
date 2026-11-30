@@ -63,5 +63,7 @@ bool fuse_scan(FuseScan* s, const uint8_t magic[8], const uint8_t* buf, uint32_t
 
 /* zlib-compatible CRC-32 (start from 0; the result feeds the next call). */
 uint32_t fuse_crc32(uint32_t crc, const uint8_t* buf, uint32_t len);
+/* Same result, ARM + IWRAM table (fuse_crc_fast.iwram.c); the F3c exact-dump pre-pass uses it. */
+uint32_t fuse_crc32_fast(uint32_t crc, const uint8_t* buf, uint32_t len);
 
 #endif /* FUSE_CORE_H */

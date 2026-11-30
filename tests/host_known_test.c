@@ -24,6 +24,23 @@ static uint32_t file_crc(const char* path, int* ok) {
   return crc;
 }
 
+static void crc_fast_cases(void) {
+  static uint8_t b[40000];
+  uint32_t x = 12345u, i, len, a, c, split;
+  int same = 1;
+  for (i = 0; i < sizeof b; i++) { x = x * 1664525u + 1013904223u; b[i] = (uint8_t)(x >> 24); }
+  for (len = 0; len < 70u; len++)                                  /* every short length, odd start */
+    for (i = 0; i < 3u; i++)
+      if (fuse_crc32_fast(0, b + i, len) != fuse_crc32(0, b + i, len)) same = 0;
+  check(same, "fast crc == fuse_crc32, lengths 0..69 at 3 alignments");
+  check(fuse_crc32_fast(0, b, 32768u) == fuse_crc32(0, b, 32768u), "fast crc == fuse_crc32 over 32 KiB");
+  a = fuse_crc32(fuse_crc32(0, b, 1001u), b + 1001u, 5000u);
+  split = fuse_crc32_fast(0, b, 1001u);
+  c = fuse_crc32_fast(split, b + 1001u, 5000u);
+  check(a == c, "fast crc chains across calls like fuse_crc32");
+  check(fuse_crc32_fast(0x1234u, NULL, 0) == 0x1234u, "fast crc: NULL, len 0 keeps the running value");
+}
+
 int main(void) {
   enum { SZ = 16 * 1024 * 1024 };
   uint8_t* rom = (uint8_t*)malloc(SZ);
@@ -70,6 +87,7 @@ int main(void) {
     }
     printf("REAL %d/5\n", ran);
   }
+  crc_fast_cases();
   printf("CASES %d/%d\n", g_ok, g_n);
   return g_ok == g_n ? 0 : 1;
 }

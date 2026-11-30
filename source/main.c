@@ -2706,7 +2706,7 @@ static ExactRes rom_exact(void) {
     if ((off & 0x7FFFFu) == 0) exact_progress(off);        /* every 512 KiB, between chunks */
     if (!romart_read_raw(off, buf, EXACT_CHUNK)) return EX_READ;
     if (off == 0) { memcpy(code, buf + 0xAC, 4); rev = buf[0xBC]; }
-    crc = fuse_crc32(crc, buf, EXACT_CHUNK);
+    crc = fuse_crc32_fast(crc, buf, EXACT_CHUNK);
   }
   log_line("exact check: %s", rom_known_match(code, rev, crc) ? "known" : "not known");
   return rom_known_match(code, rev, crc) ? EX_YES : EX_NO;
