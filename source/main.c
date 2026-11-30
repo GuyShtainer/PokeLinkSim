@@ -1810,6 +1810,7 @@ static void tp_full(TpCtx* c) {
   if (st->single) dl[0] = 0;                         /* no DONE tab in single-pick */
   bool ready = tpick_done_ready(st);
   ui_clear();
+  tp_panel(c);   /* 509 F1: before the wallpaper, so the wallpaper's arena take comes last; it clips to x>=78 */
   boxview_wallpaper(c->wp[st->box]);
   if (c->party_open) boxview_banner_right(bn, BP_PANEL_X1 + 1);   /* the panel hides the bar's left part */
   else boxview_banner(bn);
@@ -1825,7 +1826,6 @@ static void tp_full(TpCtx* c) {
     boxview_tab_done(false, dl, ready);
   }
   c->party_drawn = c->party_open;
-  tp_panel(c);
   tp_footer(c);
   if (st->focus == TF_MENU) tp_menu(c);
 }

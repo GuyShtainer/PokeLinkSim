@@ -59,6 +59,15 @@ def same_cross(x: Path, y: Path) -> dict[str, bool]:
     return {label: part(x, "cross", e, lo, hi) == part(y, "cross", e, lo, hi) for label, e, lo, hi in CROSS_PARTS}
 
 
+def portrait_px(d: Path) -> int:
+    """Pixels in the 64x64 portrait rect (x6..69, y25..88) of d/box.vram that are not the two checker colours.
+    509 review F2: without this, a panel that never draws its portrait still passed E1 (a and b both lacked it)."""
+    v = (d / "box.vram").read_bytes()
+    chk = {23 | 23 << 5 | 25 << 10, 28 | 28 << 5 | 30 << 10}
+    return sum(1 for y in range(25, 89) for x in range(6, 70)
+               if int.from_bytes(v[(y * 240 + x) * 2:(y * 240 + x) * 2 + 2], "little") & 0x7FFF not in chk)
+
+
 def run_game(g: str, base: Path, rom_dir: Path, other: str, nofuse: Path) -> dict:
     """All E1 runs for game g; returns the verdict dict."""
     w = base / g
@@ -94,8 +103,9 @@ def run_game(g: str, base: Path, rom_dir: Path, other: str, nofuse: Path) -> dic
         "c": same_screen(w / "c", b, "box") and same_screen(w / "c", b, "sum"),
         "d": same_screen(w / "d", b, "box") and same_screen(w / "d", b, "sum"),
         "red_box": not same_screen(b, nofuse, "box"), "red_sum": not same_screen(b, nofuse, "sum"),
+        "portrait": portrait_px(b) >= 400 and portrait_px(a) >= 400,   # min seen 935; "(no art)" text is 71
     }
-    v["pass"] = (v["box"] and v["sum"] and all(cross.values()) and v["c"] and v["d"])
+    v["pass"] = (v["box"] and v["sum"] and all(cross.values()) and v["c"] and v["d"] and v["portrait"])
     return v
 
 
@@ -118,7 +128,8 @@ def main() -> int:
         cr = " ".join(f"{k}={'eq' if ok else 'DIFF'}" for k, ok in v["cross"].items())
         print(f"E1 {g}: box={'eq' if v['box'] else 'DIFF'} sum={'eq' if v['sum'] else 'DIFF'} cross[{cr}] "
               f"other-card={'eq' if v['c'] else 'DIFF'} tail-pad={'eq' if v['d'] else 'DIFF'} "
-              f"planted-red(b!=no-art) box={'ok' if v['red_box'] else 'EQUAL'} sum={'ok' if v['red_sum'] else 'EQUAL'}")
+              f"planted-red(b!=no-art) box={'ok' if v['red_box'] else 'EQUAL'} sum={'ok' if v['red_sum'] else 'EQUAL'} "
+              f"portrait={'ok' if v['portrait'] else 'MISSING'}")
         good += v["pass"]
         if not (v["red_box"] and v["red_sum"]):
             vacuous.append(g)

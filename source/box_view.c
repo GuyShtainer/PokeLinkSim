@@ -283,7 +283,7 @@ void boxview_trade_panel(const PkMon* p, int icon_slot, const char* owner, int o
   buf[n] = 0;
   ui_ptext_fit(4, 112, 68, order > 0 ? UI_OK : UI_TEXT, buf);
   if (!egg) ui_ptext_fit(4, 122, 68, UI_DIM, sp);
-  if (p->heldItem) ui_ptext_fit(2, 132, 72, UI_TEXT, pk_item_name(p->heldItem));
+  if (p->heldItem && !egg) ui_ptext_fit(2, 132, 72, UI_TEXT, pk_item_name(p->heldItem));
   else ui_ptext(4, 132, UI_DIM, "-");
   if (pair_label && pair_label[0]) draw_pair(pair_label, 142);
 }
