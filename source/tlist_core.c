@@ -172,6 +172,14 @@ void tl_evo_lines(uint16_t given_sp, uint16_t final_sp, const char* trainer,
   (void)put_str_n(l2, n, 31, label, room);
 }
 
+int tl_given_mismatch(const TradeList* l, const uint16_t givenA[], const uint16_t givenB[], int n) {
+  assert(l && givenA && givenB);
+  if (n != l->n || n < 1 || n > TL_MAX) return 0;
+  for (int i = 0; i < n; i++)
+    if (givenA[i] != l->p[i].sp[0] || givenB[i] != l->p[i].sp[1]) return i;
+  return -1;
+}
+
 /* ---- game label ---- */
 static char up(char c) { return (c >= 'a' && c <= 'z') ? (char)(c - 32) : c; }
 static bool has_ci(const char* s, const char* needle) {   /* needle is upper-case */

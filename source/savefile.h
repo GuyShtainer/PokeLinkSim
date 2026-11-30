@@ -44,6 +44,8 @@ SfStatus sf_read_full(const char* path, uint8_t* buf, uint32_t cap,
  * if earlier ones exist (never overwrites an existing backup), then verifies
  * the copy byte-for-byte. The chosen path is written to out_bak. */
 SfStatus sf_backup(const char* src_path, char* out_bak, unsigned out_bak_cap);
+/* Count of verified .bak files written (incremented only after the byte-compare passes). */
+extern uint32_t g_sf_bak_made;
 
 /* Write buf(len) to path safely:
  *   write "<path>.tmp" -> re-read & byte-compare to buf -> unlink(path)

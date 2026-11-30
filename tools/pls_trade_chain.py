@@ -38,12 +38,12 @@ CARDS = ("card", "card-evo", "card-rom")
 APP_FILES = ("/pokelinksim/log.txt", "/pokelinksim/settings.ini")
 HOLD_RE = re.compile(r"^h(\d+):(\S+)$")
 
-# Menu > Trade > Emerald (save 1, row 1) > FireRed (save 2, row 2) > confirm > commit, one
+# Menu > Trade > Emerald (save 1, row 1) > FireRed (save 2, row 2) > S2 > S5 confirm > APPROVE > S6 crossing > S8, one
 # pair each (Emerald box1.0 <-> FireRed box1.1). Every flow-changing lane rewrites this.
 BASELINE_STEPS = (
     "w240,@menu,DOWN,A,w120,@s1_list,DOWN,A,w30,DOWN,A,w30,START,w30,@s2_empty,A,w120,"
-    "L,L,L,L,L,L,L,w30,A,A,w120,L,L,w30,RIGHT,A,A,w60,@s2_1,START,w260,@confirm,A,w60,"
-    "@trading,w900,@done"
+    "L,L,L,L,L,L,L,w30,A,A,w120,L,L,w30,RIGHT,A,A,w60,@s2_1,START,w260,@s5,A,w40,@s6,"
+    "w900,@done"
 )
 
 

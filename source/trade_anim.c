@@ -102,6 +102,7 @@ void tanim_orb_pal(int set, uint16_t out[16]) {
 #include "rom_art.h"
 #include "gen3_names.h"
 #include "ui.h"
+#include "sfx.h"
 
 #define ANIM_TILE0   512                 /* first OBJ tile id valid in a bitmap mode */
 #define PB_ROM       0                   /* palette banks 0..2: the ROM's icon palettes */
@@ -200,7 +201,7 @@ void tanim_cross(const uint16_t spA[], const uint16_t spB[], int n, bool art, bo
   REG_DISPCNT |= DCNT_OBJ | DCNT_OBJ_1D;
   int p = 0;                                        /* progress in 96ths: 96 frames normal */
   for (int guard = 0; guard < TANIM_P_END && p < TANIM_P_END; guard++) {
-    VBlankIntrWait(); key_poll();
+    VBlankIntrWait(); key_poll(); sfx_tick();      /* the trade jingle steps once per frame */
     p = tanim_advance(p, key_is_down(KEY_R) != 0);
     frame_set(n, bank, tanim_t_of(p));
   }

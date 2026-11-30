@@ -116,6 +116,8 @@ static bool file_exists(const char* path) {
   return f_stat(path, &fno) == FR_OK;
 }
 
+uint32_t g_sf_bak_made;   /* verified .bak copies written since boot (the trade failure text reads it) */
+
 SfStatus sf_backup(const char* src_path, char* out_bak, unsigned out_bak_cap) {
   char bak[SF_PATH_MAX];
   bool chosen = false;
@@ -144,6 +146,7 @@ SfStatus sf_backup(const char* src_path, char* out_bak, unsigned out_bak_cap) {
     strncpy(out_bak, bak, out_bak_cap - 1);
     out_bak[out_bak_cap - 1] = 0;
   }
+  g_sf_bak_made++;
   log_line("backup OK -> %s", bak);
   return SF_OK;
 }

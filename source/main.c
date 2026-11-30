@@ -59,6 +59,8 @@
 #include "box_party.h"   /* PC party panel */
 #include "pls_summary.h"  /* PokeDNA-look 8-card stats view (view-only) */
 #include "tlist_core.h"   /* tl_game_label */
+#include "textcut.h"       /* UTF-8 safe head~tail cuts (host-tested) */
+#include "trade_anim.h"     /* S6 crossing */
 #include "app_borrow.h"
 
 /* All app files live in one folder (created at startup) so the SD root stays tidy.
@@ -1131,13 +1133,6 @@ static void orb(int cx, int cy, int r, u16 body, u16 core) {   /* glow + body + 
   ui_disc(cx, cy, r / 2, core);
 }
 
-/* The actual 32x32 mon sprite (centred at cx,cy) when art_prefetch2 read it from the
- * registered ROM (`which` 0/1 = the first / second prefetched icon); else an abstract orb. */
-static void draw_mon_or_orb(int cx, int cy, int r, int which, u16 body, u16 core) {
-  if (art_icon32_prefetched(which, cx - 16, cy - 16)) return;
-  orb(cx, cy, r, body, core);
-}
-
 static void burst_fx(int cx, int cy, int t, u16 ring, u16 inner) {   /* flash -> ring + sparks */
   if (t < 3) { m3_fill(g_theme.text); return; }               /* white flash */
   ui_clear();
@@ -1146,54 +1141,6 @@ static void burst_fx(int cx, int cy, int t, u16 ring, u16 inner) {   /* flash ->
   ring_poly(cx, cy, r / 2, inner);
   for (int k = 0; k < 16; k += 2)
     m3_line(cx, cy, cx + (CIRC_X[k] * r >> 8), cy + (CIRC_Y[k] * r >> 8), g_theme.gold);
-}
-
-/* Trade: two orbs arc past each other (one high, one low), meet centre -> flash +
- * expanding ring + sparks, then land swapped. ~2.4s. */
-static void trade_animation(uint16_t spA, uint16_t spB) {
-  if (!config_get_anim_enabled()) { play_jingle(SFX_TRADE, 30); return; }
-  const int cx = 120, cy = 80;
-  u16 cA = g_theme.accent, cB = g_theme.ok, core = g_theme.text;
-  (void)art_prefetch2(spA, spB);           /* the ROM's icons, read once (SD) before the loops */
-  sfx_play(SFX_TRADE);
-  for (int t = 0; t <= 48; t += anim_fast()) {              /* arc inward, crossing */
-    ui_clear();
-    ui_text(84, 10, UI_TITLE, "TRADING");
-    int ax = -20 + (cx + 20) * t / 48, bx = 260 - (cx + 20) * t / 48;
-    int arc = (t * (48 - t)) / 24;
-    draw_mon_or_orb(ax, cy - arc, 12, 0, cA, core);
-    draw_mon_or_orb(bx, cy + arc, 12, 1, cB, core);
-    ui_text(2, FOOT_Y, UI_DIM, "hold R = fast");
-    anim_frame();
-  }
-  for (int t = 0; t < 18; t += anim_fast()) { burst_fx(cx, cy, t, g_theme.accent, g_theme.gold); anim_frame(); }
-  for (int t = 0; t <= 40; t += anim_fast()) {              /* settle swapped */
-    ui_clear();
-    ui_text(84, 10, UI_TITLE, "TRADING");
-    draw_mon_or_orb(cx + 120 * t / 40, cy, 12, 0, cA, core);
-    draw_mon_or_orb(cx - 120 * t / 40, cy, 12, 1, cB, core);
-    anim_frame();
-  }
-  art_prefetch_drop();
-  sfx_silence();
-}
-
-/* Post-write celebration: the two received orbs pulse under a ring. */
-static void trade_success_anim(uint16_t spA_recv, uint16_t spB_recv) {
-  if (!config_get_anim_enabled()) { play_jingle(SFX_SUCCESS, 45); return; }
-  (void)art_prefetch2(spA_recv, spB_recv);
-  sfx_play(SFX_SUCCESS);
-  for (int t = 0; t < 55; t += anim_fast()) {
-    ui_clear();
-    ui_text(60, 22, UI_OK, "TRADE COMPLETE");
-    int pr = 12 + ((t >> 2) & 3);
-    draw_mon_or_orb(88, 84, pr, 0, g_theme.accent, g_theme.text);
-    draw_mon_or_orb(152, 84, pr, 1, g_theme.ok, g_theme.text);
-    if (t & 8) { ring_poly(88, 84, 22, g_theme.gold); ring_poly(152, 84, 22, g_theme.gold); }  /* pulsing aura */
-    anim_frame();
-  }
-  art_prefetch_drop();
-  sfx_silence();
 }
 
 /* Record-mix: `n` save-nodes around a hub, particles stream inward, then a burst.
@@ -1469,29 +1416,15 @@ static u16 s1_border(const S1State* st, int sd) {
  * only there, so cutting the tail made two picks look identical. */
 static void ptext_fit_mid(int x, int y, int w, u16 ink, const char* s) {
   char b[BR_NAME + 3];
-  int n = (int)strlen(s), keep = n < 10 ? n : 10;
+  int n = (int)strlen(s);
   assert(s && w > 0);
   if (ui_ptext_w(s) <= w || n >= BR_NAME) { ui_ptext_fit(x, y, w, ink, s); return; }
-  int t = n - keep;                              /* tail start: never inside a UTF-8 sequence */
-  while (t < n && ((unsigned char)s[t] & 0xC0) == 0x80) t++;
-  for (int h = t; h >= 0; h--) {                 /* bounded by n */
-    if (h > 0 && h < n && ((unsigned char)s[h] & 0xC0) == 0x80) continue;   /* head cut on a lead byte */
-    memcpy(b, s, (size_t)h); b[h] = '~'; strcpy(b + h + 1, s + t);
-    if (ui_ptext_w(b) <= w) { ui_ptext(x, y, ink, b); return; }
-  }
-  ui_ptext_fit(x, y, w, ink, s + t);
+  if (tc_mid_fit(b, s, n < 10 ? n : 10, w, ui_ptext_w)) { ui_ptext(x, y, ink, b); return; }
+  ui_ptext_fit(x, y, w, ink, s + tc_tail_start(s, n < 10 ? n : 10));
 }
 
 /* Monospace twin for the list: `cols` columns, the last 6 kept ("Pokemon ~ 1.sav"). */
-static void trunc_mid(char* out, const char* in, int cols) {
-  int n = (int)strlen(in), tail = 6;
-  assert(out && cols > tail + 1);
-  if (n <= cols) { strcpy(out, in); return; }
-  int h = cols - tail - 1, t = n - tail;
-  while (h > 0 && ((unsigned char)in[h] & 0xC0) == 0x80) h--;     /* cut points on lead bytes */
-  while (t < n && ((unsigned char)in[t] & 0xC0) == 0x80) t++;
-  memcpy(out, in, (size_t)h); out[h] = '~'; strcpy(out + h + 1, in + t);
-}
+static void trunc_mid(char* out, const char* in, int cols) { tc_mid_cols(out, in, cols); }
 
 /* One game box (side = 0 at LP_X, 1 at RP_X). e == NULL: the empty slot. */
 static void render_trade_panel(int px, int py, const BrEntry* e, const char* label, u16 border) {
@@ -1698,7 +1631,6 @@ static bool trade_choose_games(char* pathA, BrEntry* eA, char* pathB, BrEntry* e
  * counts so it's a real trade; pair i of A swaps with pair i of B, each keeping its
  * own party/PC position. The second picker shows the A<->B pairing on the left. */
 
-#define TRADE_UI_MAX 8   /* mons per side (kept realistic; fits the no-scroll preview) */
 
 /* ---- PC-box trade picker: PokeDNA-style box grid + party panel -----------------
  * State, focus, picks and the dirty mask live in tpick_core (host-tested); this file
@@ -1862,7 +1794,7 @@ static void tp_footer(const TpCtx* c) {
   } else if (c->party_open) {
     ui_text(178, 152, UI_DIM, "B:close");
   } else {
-    ui_text(80, 152, UI_DIM, "A:menu SEL:sum ST:ok");
+    ui_text(80, 152, UI_DIM, c->st.single ? "A:menu SEL:sum" : "A:menu SEL:sum ST:ok");   /* single mode has no START */
   }
 }
 
@@ -1874,6 +1806,7 @@ static void tp_full(TpCtx* c) {
   char bn[16], dl[16];
   siprintf(bn, "BOX %d", st->box + 1);
   tpick_done_label(st, dl);
+  if (st->single) dl[0] = 0;                         /* no DONE tab in single-pick */
   bool ready = tpick_done_ready(st);
   ui_clear();
   boxview_wallpaper(c->wp[st->box]);
@@ -1916,6 +1849,7 @@ static void tp_tabs(const TpCtx* c) {
   assert(st->tab <= 1);
   char dl[16];
   tpick_done_label(st, dl);
+  if (st->single) dl[0] = 0;                         /* no DONE tab in single-pick */
   bool ready = tpick_done_ready(st);
   if (c->party_open) boxview_tab_done(false, dl, ready);
   else boxview_tabs(st->focus == TF_TABS ? st->tab : -1, dl, ready);
@@ -2129,7 +2063,7 @@ static void tb_render_list(int cur) {
 
 static void tb_footer(const char* warn) {
   ui_fill_rect(0, FOOT_Y, 240, 160 - FOOT_Y, UI_BG);
-  if (warn) ui_text(2, FOOT_Y, UI_WARN, warn);
+  if (warn) ui_ptext_fit(2, FOOT_Y + 1, 236, UI_WARN, warn);   /* proportional: "Save changed - rebuild the list" is wider than 30 8 px columns */
   else ui_text(2, FOOT_Y, UI_DIM, "A open  START confirm  B back");
 }
 
@@ -2236,12 +2170,14 @@ static bool tb_discard(void) {
   return (wait_keys(KEY_A | KEY_B) & KEY_A) != 0;
 }
 
-/* S2. TB_GO = dry-run passed (s_tr holds it); TB_BACK = back to S1 (the list is empty). */
-static int trade_builder(void) {
+/* S2. TB_GO = dry-run passed (s_tr holds it); TB_BACK = back to S1 (the list is empty).
+ * cur0 >= 0 starts the cursor there (S5's EDIT: row 0); warn0 shows on the footer until the next key. */
+static int trade_builder(int cur0, const char* warn0) {
   int cur = g_tlist.n < TL_MAX ? g_tlist.n : TL_MAX - 1;
-  const char* warn = NULL;
+  const char* warn = warn0;
   bool full = true;
   assert(g_tlist.n <= TL_MAX);
+  if (cur0 >= 0 && cur0 <= cur) cur = cur0;          /* S5's EDIT: row 0; fresh entry: "+ ADD PAIR" */
   for (;;) {
     int rows = g_tlist.n + (g_tlist.n < TL_MAX ? 1 : 0);
     if (cur >= rows) cur = rows - 1;
@@ -2273,24 +2209,208 @@ static int trade_builder(void) {
   }
 }
 
-static bool trade_confirm_multi(const BrEntry* a, const BrEntry* b, const TradeResult tr[], int n) {
-  ui_clear();
-  ui_text(6, 2, UI_TITLE, "CONFIRM TRADE");
-  char line[40], na[10], nb[10];
-  siprintf(line, "%s <> %s  x%d", a->trainer, b->trainer, n);
-  { char t[36]; ui_truncate(t, line, 29); ui_text(6, 15, UI_DIM, t); }
-  int shown = n > TRADE_UI_MAX ? TRADE_UI_MAX : n;   /* n is always <= TRADE_UI_MAX */
-  for (int i = 0; i < shown; i++) {
-    ui_truncate(na, gen3_species_name(tr[i].givenA), 8);
-    ui_truncate(nb, gen3_species_name(tr[i].givenB), 8);
-    siprintf(line, "%d %-8s<>%-8s%s", i + 1, na, nb,
-             (tr[i].a_evolved || tr[i].b_evolved) ? " *evo" : "");
-    ui_text(6, 30 + i * 12, UI_TEXT, line);
+/* ---- S5: confirm -------------------------------------------------------------
+ * Built from the dry-run's tr[] (file truth: what each save really gives and what it ends up
+ * holding), never from the list. If a save changed under the list the species disagree and the
+ * screen aborts to S2 with the list cleared (plan 1c b): no commit is ever possible from a
+ * mismatched list. Nothing is written before APPROVE; only the log. */
+enum { S5_APPROVE = 0, S5_EDIT, S5_CANCEL, S5_STALE };
+#define S5_ROW_Y0  27
+#define S5_ROW_H   12
+#define S5_BTN_Y   128
+#define S5_MSG_STALE "Save changed - rebuild the list"
+
+static const char* const s5_btn_label[3] = { "EDIT", "CANCEL", "APPROVE" };
+
+/* One pair, from the dry-run: "1 VOLTORB L25 >FRed | ZUBAT* L11 >Emer" (a * marks the mon that
+ * evolves in the save that receives it). Levels come from the list; they are not in tr[]. */
+static void s5_row(int i, const TradeResult* r) {
+  char b[64];
+  const char* tagB = tl_game_tag4(g_tf.e[1].tgame, g_tf.e[1].name);   /* save 1's mon lands in save 2 */
+  const char* tagA = tl_game_tag4(g_tf.e[0].tgame, g_tf.e[0].name);
+  assert(i >= 0 && i < g_tlist.n && r);
+  siprintf(b, "%d %s%s L%d >%s | %s%s L%d >%s", i + 1,
+           gen3_species_name(r->givenA), r->b_evolved ? "*" : "", (int)g_tlist.p[i].lv[0], tagB,
+           gen3_species_name(r->givenB), r->a_evolved ? "*" : "", (int)g_tlist.p[i].lv[1], tagA);
+  ui_ptext_fit(4, S5_ROW_Y0 + i * S5_ROW_H, 232, UI_TEXT, b);
+}
+
+static void s5_buttons(int sel) {
+  assert(sel >= 0 && sel < 3);
+  for (int k = 0; k < 3; k++) {
+    int x = 6 + k * 81, w = 66;
+    ui_panel(x, S5_BTN_Y, w, 15, k == sel ? UI_PANEL : UI_BG, k == sel ? UI_TITLE : UI_BORDER);
+    ui_text(x + (w - (int)strlen(s5_btn_label[k]) * 8) / 2, S5_BTN_Y + 4, k == sel ? UI_TITLE : UI_DIM, s5_btn_label[k]);
   }
-  ui_text(6, 30 + shown * 12 + 4, UI_DIM, "Genuine: friendship/dex/evo.");
-  ui_text(6, 142, UI_WARN, "A = trade (both)   B = cancel");
-  u16 c = wait_keys(KEY_A | KEY_B);
-  return (c & KEY_A) != 0;
+}
+
+static void s5_render(const TradeResult tr[], int n, int sel) {
+  char b[64];
+  bool evoA = false, evoB = false;
+  assert(n >= 1 && n <= TL_MAX);
+  ui_clear();
+  siprintf(b, "CONFIRM TRADE  %d pair%s", n, n == 1 ? "" : "s");
+  ui_ptext(4, 3, UI_TITLE, b);
+  siprintf(b, "%.8s %s (1) <-> %.8s %s (2)", g_tf.e[0].trainer, tl_game_label(g_tf.e[0].tgame, g_tf.e[0].name),
+           g_tf.e[1].trainer, tl_game_label(g_tf.e[1].tgame, g_tf.e[1].name));
+  ui_ptext_fit(4, 14, 232, UI_OK, b);
+  for (int i = 0; i < n; i++) {
+    s5_row(i, &tr[i]);
+    evoA = evoA || tr[i].a_evolved;
+    evoB = evoB || tr[i].b_evolved;
+  }
+  int y = S5_ROW_Y0 + n * S5_ROW_H + 2;
+  if (evoB) {
+    siprintf(b, "* evolves in %s", tl_game_label(g_tf.e[1].tgame, g_tf.e[1].name));
+    ui_ptext(4, y, UI_TITLE, b); y += 10;
+  }
+  if (evoA) {
+    siprintf(b, "* evolves in %s", tl_game_label(g_tf.e[0].tgame, g_tf.e[0].name));
+    ui_ptext(4, y, UI_TITLE, b);
+  }
+  s5_buttons(sel);
+  ui_ptext(4, 148, UI_DIM, "LEFT/RIGHT choose   A select   B edit list");
+}
+
+static bool s5_cancel_ask(void) {
+  ui_panel(32, 46, 176, 48, UI_PANEL, UI_WARN);
+  ui_text(46, 54, UI_WARN, "Cancel trade?");
+  ui_text(46, 68, UI_TEXT, "Nothing was written.");
+  ui_text(46, 80, UI_DIM, "A yes / B no");
+  return (wait_keys(KEY_A | KEY_B) & KEY_A) != 0;
+}
+
+/* S5 key loop. Returns S5_APPROVE / S5_EDIT / S5_CANCEL; B = EDIT. */
+static int s5_loop(const TradeResult tr[], int n) {
+  int sel = 2;                                       /* starts on APPROVE (decided) */
+  s5_render(tr, n, sel);
+  for (;;) {
+    vsync();
+    u16 mv = key_repeat(KEY_LEFT | KEY_RIGHT);
+    u16 hit = key_hit(KEY_A | KEY_B);
+    if (mv & KEY_RIGHT) { if (sel < 2) { sel++; s5_buttons(sel); } }
+    else if (mv & KEY_LEFT) { if (sel > 0) { sel--; s5_buttons(sel); } }
+    if (hit & KEY_B) return S5_EDIT;
+    if (!(hit & KEY_A)) continue;
+    if (sel == 0) return S5_EDIT;
+    if (sel == 2) return S5_APPROVE;
+    if (s5_cancel_ask()) return S5_CANCEL;
+    s5_render(tr, n, sel);                           /* B: back to S5 */
+  }
+}
+
+/* Returns an S5_* code; S5_STALE sets *warn and clears the list. */
+static int trade_confirm(const char** warn) {
+  uint16_t ga[TL_MAX], gb[TL_MAX];
+  int n = g_tlist.n;
+  assert(warn && n >= 1 && n <= TL_MAX);
+  for (int i = 0; i < n; i++) { ga[i] = s_tr[i].givenA; gb[i] = s_tr[i].givenB; }
+  int bad = tl_given_mismatch(&g_tlist, ga, gb, n);
+  if (bad >= 0) {
+    log_line("trade confirm: save changed, pair %d list %u/%u file %u/%u - list cleared", bad + 1,
+             (unsigned)g_tlist.p[bad].sp[0], (unsigned)g_tlist.p[bad].sp[1], (unsigned)ga[bad], (unsigned)gb[bad]);
+    log_flush_to_sd(LOG_PATH);
+    tl_init(&g_tlist);
+    *warn = S5_MSG_STALE;
+    return S5_STALE;
+  }
+  int r = s5_loop(s_tr, n);
+  if (r == S5_CANCEL) { log_line("trade cancelled at confirm"); log_flush_to_sd(LOG_PATH); }
+  return r;
+}
+
+/* S1 -> S2 -> S5 until the user approves (true) or leaves (false). S5's EDIT and the stale-list
+ * abort return to S2 (list kept, cursor row 0 / list cleared); S2's B returns to S1. */
+static bool trade_until_approved(void) {
+  bool keep = false;
+  for (;;) {
+    if (!trade_choose_games(g_tf.path[0], &g_tf.e[0], g_tf.path[1], &g_tf.e[1], keep)) return false;
+    keep = true;
+    memset(&g_tf.have_last, 0, sizeof g_tf.have_last);   /* a new game choice: the pickers open on the current box */
+    int cur = -1;
+    const char* warn = NULL;
+    while (trade_builder(cur, warn) == TB_GO) {
+      int r = trade_confirm(&warn);
+      if (r == S5_APPROVE) return true;
+      if (r == S5_CANCEL) return false;
+      cur = 0;                                       /* EDIT or STALE: S2 on row 0 */
+      if (r != S5_STALE) warn = NULL;
+    }
+  }
+}
+
+/* ---- S6: crossing; S7: evolution notices; S8: result ---------------------------- */
+
+static void trade_cross(const TradeResult tr[], int n) {
+  uint16_t a[TL_MAX], b[TL_MAX];
+  bool on = config_get_anim_enabled();
+  assert(n >= 1 && n <= TL_MAX);
+  for (int i = 0; i < n; i++) { a[i] = tr[i].givenA; b[i] = tr[i].givenB; }
+  ui_clear();
+  ui_text(84, 10, UI_TITLE, "TRADING");
+  ui_text(2, FOOT_Y, UI_DIM, "hold R = fast");
+  if (!on) { play_jingle(SFX_TRADE, 30); return; }
+  sfx_play(SFX_TRADE);
+  tanim_cross(a, b, n, romart_status() == RA_OK, true);   /* OBJ is off: every picker exit ran boxoam_exit */
+  sfx_silence();
+}
+
+/* One mon's 32 px icon (ROM) or its name chip (artless), in a 64 x 28 slot at (x,y). */
+static void s7_mon(int x, int y, uint16_t sp) {
+  if (art_icon32(x + 16, y, sp, false, AD_NORMAL)) return;
+  ui_name_chip(x, y + 2, 64, 24, UI_PANEL, UI_TEXT, gen3_species_name(sp));
+}
+
+static int s7_count(const TradeResult tr[], int n) {
+  int k = 0;
+  for (int i = 0; i < n; i++) k += (tr[i].a_evolved ? 1 : 0) + (tr[i].b_evolved ? 1 : 0);
+  return k;
+}
+
+static void s7_screen(uint16_t given, uint16_t fin, int saveno, int idx, int total) {
+  char l1[31], l2[31], b[24];
+  const BrEntry* e = &g_tf.e[saveno - 1];
+  assert(saveno == 1 || saveno == 2);
+  tl_evo_lines(given, fin, e->trainer, tl_game_label(e->tgame, e->name), saveno, l1, l2);
+  ui_clear();
+  ui_text(6, 8, UI_TITLE, "EVOLUTION");
+  s7_mon(20, 36, given);
+  ui_text(108, 46, UI_TEXT, "->");
+  s7_mon(156, 36, fin);
+  ui_ptext_fit(4, 84, 232, UI_TEXT, l1);
+  ui_ptext_fit(4, 98, 232, UI_DIM, l2);
+  siprintf(b, "A next (%d/%d)", idx, total);
+  ui_text(2, FOOT_Y, UI_DIM, b);
+  (void)wait_keys(KEY_A);
+}
+
+/* One screen per evolved mon, A's gift first: save A's mon lives (evolved) in save 2, save B's in save 1. */
+static void trade_evo_notices(const TradeResult tr[], int n) {
+  int total = s7_count(tr, n), k = 0;
+  assert(n >= 1 && n <= TL_MAX);
+  for (int i = 0; i < n; i++) {
+    if (tr[i].b_evolved) s7_screen(tr[i].givenA, tr[i].b_recv_final, 2, ++k, total);
+    if (tr[i].a_evolved) s7_screen(tr[i].givenB, tr[i].a_recv_final, 1, ++k, total);
+  }
+  assert(k == total);
+}
+
+/* S8: every pair, then the .bak line (only when a .bak was written for both saves). */
+static void trade_result_ok(const TradeResult tr[], int n, uint32_t baks) {
+  char b[48];
+  assert(n >= 1 && n <= TL_MAX);
+  ui_clear();
+  ui_text(6, 4, UI_OK, "TRADE COMPLETE");
+  for (int i = 0; i < n; i++) {
+    siprintf(b, "%d %s <> %s", i + 1, gen3_species_name(tr[i].givenA), gen3_species_name(tr[i].givenB));
+    ui_ptext_fit(8, 20 + i * 11, 224, UI_TEXT, b);
+  }
+  ui_ptext(8, 20 + n * 11 + 4, UI_DIM, baks >= 2 ? ".bak made for both saves" : "Both saves updated");
+  ui_ptext(8, 20 + n * 11 + 15, UI_DIM, "Genuine: friendship, dex, evolution.");
+  siprintf(b, "See %s", LOG_PATH);
+  ui_text(6, 124, UI_DIM, b);
+  ui_text(6, 138, UI_DIM, "A = menu");
+  (void)wait_keys(KEY_A | KEY_B);
 }
 
 static void run_trade_flow(void) {
@@ -2299,33 +2419,28 @@ static void run_trade_flow(void) {
     ui_text(6, 100, UI_DIM, "B = back"); wait_keys(KEY_B);
     return;
   }
-  bool keep = false;
   g_loaded_side = -1;
   tl_init(&g_tlist);
   memset(&g_tf.have_last, 0, sizeof g_tf.have_last);
   g_trade_mode = 1;
-  for (;;) {                                         /* S1 -> S2; S2's B returns here with both games kept */
-    if (!trade_choose_games(g_tf.path[0], &g_tf.e[0], g_tf.path[1], &g_tf.e[1], keep)) { g_trade_mode = 0; return; }
-    keep = true;
-    memset(&g_tf.have_last, 0, sizeof g_tf.have_last);   /* a new game choice: the pickers open on the current box */
-    if (trade_builder() == TB_GO) break;
-  }
+  bool go = trade_until_approved();
   g_trade_mode = 0;
+  if (!go) { play_jingle(SFX_CANCEL, 18); return; }
   int n = g_tlist.n;
-  bool bak = config_get_make_backups();
-  if (!trade_confirm_multi(&g_tf.e[0], &g_tf.e[1], s_tr, n)) { play_jingle(SFX_CANCEL, 18); return; }
-
-  trade_animation(s_tr[0].givenA, s_tr[0].givenB);   /* representative flourish */
+  trade_cross(s_tr, n);
   show_msg("Trading (writing both)...", NULL);
+  uint32_t baks0 = g_sf_bak_made;
   SfStatus st = trade_core_call(true, s_tr);
+  uint32_t baks = g_sf_bak_made - baks0;
   log_line("trade multi commit: %s", st == SF_OK ? "OK" : sf_status_str(st));
   log_flush_to_sd(LOG_PATH);
   if (st == SF_OK) {
-    trade_success_anim(s_tr[0].a_recv_final, s_tr[0].b_recv_final);
-    char sub[40]; siprintf(sub, "%d-for-%d; both updated%s", n, n, bak ? " (.bak)" : "");
-    result_screen("TRADE COMPLETE", UI_OK, sub, "Genuine: friendship/dex/evo.");
+    play_jingle(SFX_SUCCESS, 30);                    /* the "Trading..." screen is still up */
+    trade_evo_notices(s_tr, n);
+    trade_result_ok(s_tr, n, baks);
   } else {
-    result_screen("TRADE FAILED", UI_WARN, trade_status_text(st), bak ? "Backups kept." : "No backup made.");
+    result_screen("TRADE FAILED", UI_WARN, trade_status_text(st),
+                  baks >= 2 ? "Backups kept." : baks == 1 ? "1 of 2 .bak made; see log" : (config_get_make_backups() ? "No changes written." : "Backups are off."));
   }
 }
 
@@ -2706,8 +2821,12 @@ static void __attribute__((unused)) ui_preview_loop(void) {
       result_screen("MIX COMPLETE", UI_OK, "All saves updated & verified.",
                     "(preview: no SD written)");
     } else {                     /* Trade -> demo with real sprites (Charizard <-> Pikachu) */
-      trade_animation(6, 25);
-      trade_success_anim(25, 6);
+      uint16_t sa = 6, sb = 25;   /* Charizard <-> Pikachu: S6's crossing (OBJ is off: nothing ran boxoam_enter) */
+      ui_clear();
+      ui_text(84, 10, UI_TITLE, "TRADING");
+      sfx_play(SFX_TRADE);
+      tanim_cross(&sa, &sb, 1, romart_status() == RA_OK, config_get_anim_enabled());
+      play_jingle(SFX_SUCCESS, 30);
       result_screen("TRADE COMPLETE", UI_OK, "Both saves updated & verified.",
                     "(preview: no SD written)");
     }
