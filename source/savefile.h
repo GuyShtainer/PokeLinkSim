@@ -26,6 +26,11 @@ typedef enum {
 
 const char* sf_status_str(SfStatus s);
 
+#ifdef TP_HOST
+/* Host-only counter: how many times sf_read_full ran (read-budget tests). */
+extern uint32_t g_sf_read_full_calls;
+#endif
+
 /* Read an entire file into buf (<= cap). Reports byte count via *out_size. */
 SfStatus sf_read_full(const char* path, uint8_t* buf, uint32_t cap,
                       uint32_t* out_size);

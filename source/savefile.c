@@ -42,9 +42,16 @@ const char* sf_status_str(SfStatus s) {
   }
 }
 
+#ifdef TP_HOST
+uint32_t g_sf_read_full_calls;
+#endif
+
 SfStatus sf_read_full(const char* path, uint8_t* buf, uint32_t cap,
                       uint32_t* out_size) {
   FIL f;
+#ifdef TP_HOST
+  g_sf_read_full_calls++;
+#endif
   if (f_open(&f, path, FA_READ) != FR_OK) return SF_ERR_OPEN;
   UINT br = 0;
   FRESULT fr = f_read(&f, buf, cap, &br);
