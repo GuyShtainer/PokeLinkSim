@@ -161,7 +161,7 @@ cmp "/tmp/gate-tui-$LANE-baseline/saves_Emerald.sav.post.sav" "$HOME/.cache/poke
 # after a pose flip, A4 a canary poke zeroes s_cache. A missing card-rom or ROM is a red, not a skip.
 step "probe build (PLS_SWAP_PROBE)"
 make VSD=1 BUILD=build-probe PROJ=PokeLinkSim-probe EXTRA_DEFS=-DPLS_SWAP_PROBE all 2>&1 | tail -1
-step "ROM pose-swap probe (A1-A4 on card-rom)"
+step "ROM pose-swap probe (A1-A6 on card-rom)"
 rm -rf "/tmp/gate-tui-$LANE-probe"
 "$PY" tools/swap_probe.py --rom PokeLinkSim-probe.gba --out "/tmp/gate-tui-$LANE-probe"
 
