@@ -1458,7 +1458,7 @@ typedef struct {
 } S1State;
 
 /* One strip cell (3x2 grid, 38 px pitch): the 16x16 icon with a ROM, else the 3-letter tag in the
- * proportional face; the level sits right-aligned in the cell. Eggs read EGG, bad eggs "?". */
+ * proportional face; the level is left-aligned at x+21. Eggs read EGG, bad eggs "?". */
 static void s1_cell(int x, int y, uint16_t sp, uint8_t lv, u16 ink) {
   assert(x >= 0 && y >= 0);
   char t[4];
@@ -1475,12 +1475,35 @@ static void s1_cell(int x, int y, uint16_t sp, uint8_t lv, u16 ink) {
   }
   if (sp != TRADE_PV_EGG) {
     char l[6]; siprintf(l, "%d", lv);
-    ui_ptext_tight(x + 34 - ui_ptext_w_tight(l), y + 4, UI_DIM, l);   /* tight face: "100" stays clear of the tag */
+    ui_ptext_tight(x + 21, y + 4, UI_DIM, l);   /* left-aligned in a fixed column after the 18 px tag: "100" ends by x+34, and a level reads with ITS tag, not the next */
   }
 }
 
 static u16 s1_border(const S1State* st, int sd) {
   return (!st->has[sd] && (sd == 0 || st->has[0])) ? UI_TITLE : UI_BORDER;
+}
+
+/* Name cuts that keep the END ("head~tail"): copies such as "... (USA) 1.sav" / "... 2.sav" differ
+ * only there, so cutting the tail made two picks look identical. */
+static void ptext_fit_mid(int x, int y, int w, u16 ink, const char* s) {
+  char b[BR_NAME + 3];
+  int n = (int)strlen(s), keep = n < 10 ? n : 10;
+  assert(s && w > 0);
+  if (ui_ptext_w(s) <= w || n >= BR_NAME) { ui_ptext_fit(x, y, w, ink, s); return; }
+  for (int h = n - keep; h >= 0; h--) {          /* bounded by n */
+    memcpy(b, s, (size_t)h); b[h] = '~'; strcpy(b + h + 1, s + n - keep);
+    if (ui_ptext_w(b) <= w) { ui_ptext(x, y, ink, b); return; }
+  }
+  ui_ptext_fit(x, y, w, ink, s + n - keep);
+}
+
+/* Monospace twin for the list: `cols` columns, the last 6 kept ("Pokemon ~ 1.sav"). */
+static void trunc_mid(char* out, const char* in, int cols) {
+  int n = (int)strlen(in), tail = 6;
+  assert(out && cols > tail + 1);
+  if (n <= cols) { strcpy(out, in); return; }
+  int h = cols - tail - 1;
+  memcpy(out, in, (size_t)h); out[h] = '~'; strcpy(out + h + 1, in + n - tail);
 }
 
 /* One game box (side = 0 at LP_X, 1 at RP_X). e == NULL: the empty slot. */
@@ -1508,12 +1531,12 @@ static void render_trade_panel(int px, int py, const BrEntry* e, const char* lab
   for (; a < 18 && e->name[a]; a++) l1[a] = e->name[a];
   l1[a] = 0;
   ui_ptext_fit(px + 3, py + 54, mw, UI_OK, l1);
-  if (e->name[a]) ui_ptext_fit(px + 3, py + 62, mw, UI_OK, e->name + a);
+  if (e->name[a]) ptext_fit_mid(px + 3, py + 62, mw, UI_OK, e->name + a);
 }
 
 static void s1_render_list(const S1State* st) {
   assert(st);
-  char line[48], nbuf[40], lab[24];
+  char line[48], nbuf[40];
   int rows = br_rows();
   ui_fill_rect(0, LIST_BOX_Y, 240, BP_Y - LIST_BOX_Y, UI_BG);
   ui_panel(0, LIST_BOX_Y, 240, LIST_BOX_H, UI_PANEL, UI_BORDER);
@@ -1524,10 +1547,9 @@ static void s1_render_list(const S1State* st) {
     u16 ink;
     if (!e) { siprintf(line, " [..] up"); ink = UI_WARN; }
     else if (e->is_dir) { ui_truncate(nbuf, e->name, 21); siprintf(line, " %-21s   DIR", nbuf); ink = UI_DIRCLR; }
-    else {   /* 1 + 10 + 1 + 7 + 1 + 9 = 29 cols: the game name is the box's own label, never cut */
-      ui_truncate(nbuf, e->name, 10);
-      ui_truncate(lab, tl_game_label(e->tgame, e->name), 9);
-      siprintf(line, " %-10s %-7s %s", nbuf, e->trainer, lab);
+    else {   /* 1 + 15 + 1 + 7 + 1 + 4 = 29 cols: the name keeps its end, the game is a 4-letter tag */
+      trunc_mid(nbuf, e->name, 15);
+      siprintf(line, " %-15s %-7s %s", nbuf, e->trainer, tl_game_tag4(e->tgame, e->name));
       ink = UI_SAVECLR;
     }
     ui_text_sel(3, LROW0_Y + r * LROW_H, 234, row == st->sel, ink, line);
@@ -1553,14 +1575,15 @@ static void s1_cwd_tail(char* out, int maxw) {
   strcpy(out, p);
 }
 
-static void s1_render_head(const S1State* st) {
+/* noinline: its cw[] buffers must not fold into main's frame (every stack chain starts there) */
+__attribute__((noinline)) static void s1_render_head(const S1State* st) {
   char cw[PATH_MAX + 2];
   BrEntry* e = br_entry(st->sel);
   ui_fill_rect(0, HDR_Y, 240, LIST_BOX_Y, UI_BG);
   s1_cwd_tail(cw, 62);
   ui_ptext(2, HDR_Y + 1, UI_TITLE, cw);
   /* the highlighted row's FULL name (the list column is cut at 10) */
-  ui_ptext_fit(68, HDR_Y + 1, 170, e ? (e->is_dir ? UI_DIRCLR : UI_SAVECLR) : UI_WARN, e ? e->name : "..");
+  ptext_fit_mid(68, HDR_Y + 1, 170, e ? (e->is_dir ? UI_DIRCLR : UI_SAVECLR) : UI_WARN, e ? e->name : "..");
 }
 
 static void s1_render(S1State* st, const BrEntry* eA, const BrEntry* eB) {
@@ -1606,7 +1629,7 @@ static void s1_rescan(S1State* st) {
 static bool s1_press_a(S1State* st, char* pathA, BrEntry* eA, char* pathB, BrEntry* eB) {
   assert(st && pathA && pathB);
   assert(eA && eB);
-  assert(st->sel >= 0 && st->sel < br_rows());
+  assert(st->sel >= 0 && (br_rows() == 0 || st->sel < br_rows()));
   BrEntry* e = br_entry(st->sel);
   if (!e) { if (!at_root()) { path_up(); s1_rescan(st); } return false; }
   if (e->is_dir) {

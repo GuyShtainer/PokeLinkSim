@@ -55,4 +55,8 @@ void  tl_evo_lines(uint16_t given_sp, uint16_t final_sp, const char* trainer,
  * when it agrees with `tgame`; otherwise trade_game_name(tgame). fname may be NULL. */
 const char* tl_game_label(uint8_t tgame, const char* fname);
 
+/* The same label as a 4-character list tag: Emer FRed LGrn Ruby Sapp, and FRLG / R/S when the
+ * file name gives no hint; "?" for an unknown game. */
+const char* tl_game_tag4(uint8_t tgame, const char* fname);
+
 #endif /* TLIST_CORE_H */
