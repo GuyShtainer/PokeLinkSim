@@ -98,7 +98,8 @@ static inline u16 col_scale(u16 c, int num, int den) {   /* darken: each ch * nu
 }
 
 /* ---- panels ------------------------------------------------------------- */
-void ui_panel_frame(int x, int y, int w, int h, u16 border) {
+void ui_panel(int x, int y, int w, int h, u16 fill, u16 border) {
+  m3_rect(x, y, x + w, y + h, fill);
   switch (g_style) {
     case ST_CARTRIDGE:                                   /* double frame: gold + inner */
       m3_frame(x, y, x + w - 1, y + h - 1, g_theme.gold);
@@ -116,11 +117,6 @@ void ui_panel_frame(int x, int y, int w, int h, u16 border) {
       m3_frame(x, y, x + w - 1, y + h - 1, border);
       break;
   }
-}
-
-void ui_panel(int x, int y, int w, int h, u16 fill, u16 border) {
-  m3_rect(x, y, x + w, y + h, fill);
-  ui_panel_frame(x, y, w, h, border);
 }
 
 void ui_hline(int x, int y, int w, u16 color) {
@@ -565,4 +561,26 @@ void ui_type_chip(int x, int y, int w, int h, uint8_t type_id) {
     if (aw <= maxw) { ui_ptext_tight(x + (w - aw) / 2, ty, 0x7FFF, abbrev); return; }
   }
   ui_ptext_fit_tight(x + 2, ty, maxw, 0x7FFF, name);
+}
+
+/* L5a: only the frame of ui_panel (same styles, no fill) so a box can change its highlight colour
+ * without repainting its contents. Appended at the end: port_check pins line numbers above. */
+void ui_panel_frame(int x, int y, int w, int h, u16 border) {
+  switch (g_style) {
+    case ST_CARTRIDGE:
+      m3_frame(x, y, x + w - 1, y + h - 1, g_theme.gold);
+      m3_frame(x + 2, y + 2, x + w - 3, y + h - 3, border);
+      break;
+    case ST_TERMINAL:
+      m3_frame(x, y, x + w - 1, y + h - 1, g_theme.accent);
+      break;
+    case ST_LCD:
+      m3_frame(x, y, x + w - 1, y + h - 1, g_theme.dim);
+      m3_frame(x + 1, y + 1, x + w - 2, y + h - 2, g_theme.dim);
+      break;
+    case ST_POCKET:
+    default:
+      m3_frame(x, y, x + w - 1, y + h - 1, border);
+      break;
+  }
 }
