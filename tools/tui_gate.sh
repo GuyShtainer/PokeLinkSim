@@ -49,9 +49,19 @@ fi
 TESTCWD="$(dirname "$PLS_FIXTURES")"
 S="$ROOT/source"
 host() { # host NAME EXTRA_CFLAGS sources...   (NAME_test.c lives in tests/)
-  local name="$1" cf="$2"; shift 2
+  local name="$1" cf="$2" mod; shift 2
   step "host $name"
-  if [ ! -f "$ROOT/tests/${name}_test.c" ]; then echo "skip: tests/${name}_test.c not in the tree yet"; return 0; fi
+  if [ ! -f "$ROOT/tests/${name}_test.c" ]; then
+    # only the three tests of later lanes may be absent, and only while their module is
+    case "$name" in
+      host_tlist)     mod=tlist_core.c ;;
+      host_tanim)     mod=trade_anim.c ;;
+      host_romsprite) mod=rom_sprite.c ;;
+      *) echo "tests/${name}_test.c is missing"; return 1 ;;
+    esac
+    if [ -f "$S/$mod" ]; then echo "source/$mod exists but tests/${name}_test.c does not"; return 1; fi
+    echo "skip: tests/${name}_test.c not in the tree yet"; return 0
+  fi
   # shellcheck disable=SC2086  # cf is a flag list on purpose
   cc -O1 $cf -I "$S" -DTP_HOST "$ROOT/tests/${name}_test.c" "$@" -o "$TMPD/$name"
   (cd "$TESTCWD" && "$TMPD/$name")
@@ -126,6 +136,7 @@ stack() { # stack ELF BUILD_DIR MAKE_TARGET
   echo "$out" | tail -3
   worst=$(echo "$out" | awk '/^TOTAL/{print $2}')
   gap=$(ewram_gate "$1" | sed -n 's/.*IWRAM gap \([0-9]*\) B.*/\1/p')
+  [ -n "$worst" ] && [ -n "$gap" ] || { echo "stack: no TOTAL or gap"; return 1; }
   echo "$1: worst chain $worst B, gap $gap B, margin $((gap - worst)) B (need >= 2048)"
   [ $((worst + 2048)) -le "$gap" ]
 }
