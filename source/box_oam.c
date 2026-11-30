@@ -346,6 +346,9 @@ void boxoam_load_box(const PkMon box[30]) {
 /* The idle tick, called right after vsync(): the hand pose, then every pose-capable (cached,
  * uncovered) slot to pose f in one pass. True = the view is pose-capable, so the caller's bob
  * (boxoam_set_bob) only moves the slots that are not. */
+#ifdef PLS_SWAP_PROBE
+volatile uint8_t pls_probe_vc[256]; volatile uint32_t pls_probe_n;
+#endif
 bool boxoam_set_frame(int f) {
   f &= 1;
   s_pose = (uint8_t)f;
@@ -369,7 +372,7 @@ bool boxoam_set_frame(int f) {
     if (s_frame_shown[s] != f) { swap_cache_slot(s); s_frame_shown[s] = (uint8_t)f; }
   }
 #ifdef PLS_SWAP_PROBE
-  log_line("swapprobe vcount=%u cap=%d", (unsigned)REG_VCOUNT, cap ? 1 : 0);   /* never shipped */
+  if (pls_probe_n < sizeof pls_probe_vc) pls_probe_vc[pls_probe_n++] = (uint8_t)REG_VCOUNT;   /* never shipped; 160..227 fit a byte */
 #endif
   return cap;
 }
