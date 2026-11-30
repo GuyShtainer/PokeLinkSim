@@ -230,31 +230,6 @@ static bool dir_exists(const char* path) {
   return true;
 }
 
-/* Rebuild a restored folder from the card's own stored names (case/alias canonical), so a
- * settings.ini spelling like "/saves/." or "/saves." can never alias one file under two paths.
- * Rejects ".", "..", backslashes, trailing dot/space parts. Kept off main's frame. */
-__attribute__((noinline)) static bool canon_dir(const char* in, char* out) {
-  char comp[BR_NAME], probe[PATH_MAX];
-  FILINFO fi;
-  assert(in && out);
-  strcpy(out, "/");
-  for (const char* p = in; *p; ) {
-    while (*p == '/') p++;
-    if (!*p) break;
-    int n = 0;
-    while (p[n] && p[n] != '/') n++;
-    if (n >= BR_NAME) return false;
-    memcpy(comp, p, (size_t)n); comp[n] = 0; p += n;
-    if (!strcmp(comp, ".") || !strcmp(comp, "..") || strchr(comp, '\\') ||
-        comp[n - 1] == '.' || comp[n - 1] == ' ') return false;
-    if (!path_join(out, comp, probe) || f_stat(probe, &fi) != FR_OK || !(fi.fattrib & AM_DIR)) return false;
-    if (!path_join(out, fi.fname, probe)) return false;      /* the stored name */
-    strcpy(out, probe);
-  }
-  return true;
-}
-
-
 /* Remember the current folder so the next launch reopens it (saves usually live
  * in the same place). Best-effort: a failed write just isn't remembered. */
 static void persist_cwd(void) {
@@ -1497,11 +1472,14 @@ static void ptext_fit_mid(int x, int y, int w, u16 ink, const char* s) {
   int n = (int)strlen(s), keep = n < 10 ? n : 10;
   assert(s && w > 0);
   if (ui_ptext_w(s) <= w || n >= BR_NAME) { ui_ptext_fit(x, y, w, ink, s); return; }
-  for (int h = n - keep; h >= 0; h--) {          /* bounded by n */
-    memcpy(b, s, (size_t)h); b[h] = '~'; strcpy(b + h + 1, s + n - keep);
+  int t = n - keep;                              /* tail start: never inside a UTF-8 sequence */
+  while (t < n && ((unsigned char)s[t] & 0xC0) == 0x80) t++;
+  for (int h = t; h >= 0; h--) {                 /* bounded by n */
+    if (h > 0 && h < n && ((unsigned char)s[h] & 0xC0) == 0x80) continue;   /* head cut on a lead byte */
+    memcpy(b, s, (size_t)h); b[h] = '~'; strcpy(b + h + 1, s + t);
     if (ui_ptext_w(b) <= w) { ui_ptext(x, y, ink, b); return; }
   }
-  ui_ptext_fit(x, y, w, ink, s + n - keep);
+  ui_ptext_fit(x, y, w, ink, s + t);
 }
 
 /* Monospace twin for the list: `cols` columns, the last 6 kept ("Pokemon ~ 1.sav"). */
@@ -1509,8 +1487,10 @@ static void trunc_mid(char* out, const char* in, int cols) {
   int n = (int)strlen(in), tail = 6;
   assert(out && cols > tail + 1);
   if (n <= cols) { strcpy(out, in); return; }
-  int h = cols - tail - 1;
-  memcpy(out, in, (size_t)h); out[h] = '~'; strcpy(out + h + 1, in + n - tail);
+  int h = cols - tail - 1, t = n - tail;
+  while (h > 0 && ((unsigned char)in[h] & 0xC0) == 0x80) h--;     /* cut points on lead bytes */
+  while (t < n && ((unsigned char)in[t] & 0xC0) == 0x80) t++;
+  memcpy(out, in, (size_t)h); out[h] = '~'; strcpy(out + h + 1, in + t);
 }
 
 /* One game box (side = 0 at LP_X, 1 at RP_X). e == NULL: the empty slot. */
@@ -2816,7 +2796,7 @@ int main(void) {
   }
   char last_dir[PATH_MAX];
   if (config_get_last_dir(last_dir, sizeof(last_dir)) && last_dir[0] == '/') {
-    if (canon_dir(last_dir, g_cwd)) log_line("restored last dir: %s", g_cwd);
+    if (sf_canon_dir(last_dir, g_cwd, sizeof g_cwd)) log_line("restored last dir: %s", g_cwd);
     else { strcpy(g_cwd, "/"); log_line("last dir %s: not canonical, using /", last_dir); }
   }
 
