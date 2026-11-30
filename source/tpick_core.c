@@ -66,10 +66,7 @@ static TradeLoc loc_party(int p) {
   q.kind = TLOC_PARTY; q.pslot = (uint8_t)p; q.box = 0; q.bslot = 0;
   return q;
 }
-static bool loc_eq(TradeLoc a, TradeLoc b) {
-  if (a.kind != b.kind) return false;
-  return a.kind == TLOC_PARTY ? (a.pslot == b.pslot) : (a.box == b.box && a.bslot == b.bslot);
-}
+static bool loc_eq(TradeLoc a, TradeLoc b) { return trade_loc_eq(&a, &b); }
 static int find_pick(const TpState* st, TradeLoc q) {
   for (int i = 0; i < st->n; i++) if (loc_eq(st->locs[i], q)) return i;
   return -1;
@@ -93,9 +90,41 @@ void tpick_init(TpState* st, int side, int required, const uint16_t* prev_sp, in
   for (int i = 0; i < prev_n && prev_sp; i++) st->prev_sp[i] = prev_sp[i];
 }
 
+/* Pair number of a taken loc (single mode), 0 when free. */
+static int taken_pair(const TpState* st, TradeLoc q) {
+  assert(st && st->n_taken <= TP_MAX);
+  if (!st->single) return 0;
+  for (int i = 0; i < st->n_taken; i++) if (loc_eq(st->taken[i], q)) return st->taken_no[i];
+  return 0;
+}
+
+void tpick_init_single(TpState* st, int side, const TradeLoc taken[],
+                       const uint8_t taken_pair_no[], int n_taken, const TradeLoc* edit_loc,
+                       const TradeLoc* start_loc, uint8_t cur_box) {
+  assert(st && (side == 0 || side == 1) && cur_box < BOXES);
+  assert(n_taken >= 0 && n_taken <= TP_MAX && (n_taken == 0 || (taken && taken_pair_no)));
+  tpick_init(st, side, 1, NULL, 0, cur_box);
+  st->single = 1;
+  for (int i = 0; i < n_taken; i++) {
+    if (edit_loc && loc_eq(taken[i], *edit_loc)) continue;
+    st->taken[st->n_taken] = taken[i];
+    st->taken_no[st->n_taken++] = taken_pair_no[i];
+  }
+  const TradeLoc* at = start_loc ? start_loc : edit_loc;
+  if (!at) return;
+  if (at->kind == TLOC_PARTY) {
+    st->focus = st->under = TF_PARTY;
+    st->pcur = at->pslot < PARTY_N ? at->pslot : 0;
+  } else {
+    st->box = at->box < BOXES ? at->box : cur_box;
+    st->cur = at->bslot < GRID_CELLS ? at->bslot : 0;
+  }
+}
+
 int tpick_order(const TpState* st, TradeLoc loc) {
   assert(st);
-  return find_pick(st, loc) + 1;
+  int t = taken_pair(st, loc);
+  return t ? t : find_pick(st, loc) + 1;
 }
 
 bool tpick_cur_loc(const TpState* st, TradeLoc* out) {
@@ -136,6 +165,8 @@ int tpick_menu_rows(const TpState* st, const char* rows[3], bool enabled[3], cha
   if (at >= 0) {
     n = put_str(trade_buf, 0, 32, "UNPICK #");
     (void)put_int(trade_buf, n, 32, at + 1);
+  } else if (st->single) {
+    (void)put_str(trade_buf, 0, 32, "TRADE THIS");
   } else if (st->side == 1 && st->n < st->prev_n) {
     n = put_str(trade_buf, 0, 32, "TRADE for ");
     n = put_str(trade_buf, n, 32, pk_species_name(st->prev_sp[st->n]));
@@ -145,14 +176,14 @@ int tpick_menu_rows(const TpState* st, const char* rows[3], bool enabled[3], cha
     (void)put_str(trade_buf, 0, 32, "TRADE");
   }
   rows[0] = trade_buf; rows[1] = "SUMMARY"; rows[2] = "CANCEL";
-  enabled[0] = (at >= 0) || can_pick_more(st);
+  enabled[0] = st->single || (at >= 0) || can_pick_more(st);
   enabled[1] = true; enabled[2] = true;
   return MENU_ROWS;
 }
 
 bool tpick_pair_label(const TpState* st, char out[24]) {
   assert(st && out);
-  if (st->side != 1) return false;
+  if (st->side != 1 || st->single) return false;
   TradeLoc q;
   int at = -1;
   if (tpick_cur_loc(st, &q)) at = find_pick(st, q);
@@ -206,6 +237,15 @@ static uint16_t set_full_warn(TpState* st) {
   return set_warn(st, "Max 8 picked");
 }
 
+/* "In pair N" when the hovered loc is already in the list (single mode); else 0. */
+static uint16_t warn_taken(TpState* st, TradeLoc q) {
+  int t = taken_pair(st, q);
+  if (!t) return 0;
+  int n = put_str(st->warn_buf, 0, (int)sizeof st->warn_buf, "In pair ");
+  (void)put_int(st->warn_buf, n, (int)sizeof st->warn_buf, t);
+  return set_warn(st, st->warn_buf);
+}
+
 /* ---- key handlers: each returns the dirty mask ---- */
 static uint16_t box_step(TpState* st, int dir, TpAct* act) {
   st->box = (uint8_t)((st->box + BOXES + dir) % BOXES);
@@ -242,6 +282,7 @@ static uint16_t key_grid(TpState* st, uint16_t hit, uint16_t mv, TpAct* act) {
   if (hit & TP_KEY_A) {
     int s = cell_state(st, st->cur);
     if (s == 2) return set_warn(st, "Eggs can't trade");
+    if (s == 1 && taken_pair(st, loc_grid(st))) return warn_taken(st, loc_grid(st));
     return s == 1 ? open_menu(st) : 0;
   }
   if (mv & TP_KEY_LEFT) {
@@ -285,7 +326,7 @@ static uint16_t key_tabs(TpState* st, uint16_t hit, uint16_t mv, TpAct* act) {
     return TP_D_PARTY | TP_D_PANEL | TP_D_CURSOR | TP_D_TABS | TP_D_FOOTER;
   }
   if ((mv & TP_KEY_LEFT) && st->tab == TAB_DONE) { st->tab = TAB_PARTY; return TP_D_CURSOR | TP_D_TABS; }
-  if ((mv & TP_KEY_RIGHT) && st->tab == TAB_PARTY) { st->tab = TAB_DONE; return TP_D_CURSOR | TP_D_TABS; }
+  if ((mv & TP_KEY_RIGHT) && st->tab == TAB_PARTY && !st->single) { st->tab = TAB_DONE; return TP_D_CURSOR | TP_D_TABS; }
   if (mv & TP_KEY_DOWN) { st->focus = TF_BANNER; return TP_D_CURSOR | TP_D_TABS; }
   return 0;
 }
@@ -315,6 +356,7 @@ static uint16_t key_party(TpState* st, uint16_t hit, uint16_t mv, TpAct* act) {
     if (st->pcur == PARTY_CANCEL) return close_party(st, act);
     int s = party_state(st, st->pcur);
     if (s == 2) return set_warn(st, "Eggs can't trade");
+    if (s == 1 && taken_pair(st, loc_party(st->pcur))) return warn_taken(st, loc_party(st->pcur));
     return s == 1 ? open_menu(st) : 0;
   }
   if (hit & TP_KEY_SELECT) {
@@ -335,6 +377,11 @@ static uint16_t menu_apply(TpState* st, TpAct* act) {
   bool party = (st->under == TF_PARTY);
   TradeLoc q = party ? loc_party(st->pcur) : loc_grid(st);
   uint16_t sp = party ? st->party_sp[st->pcur] : st->cell_sp[st->cur];
+  if (st->menu_sel == 0 && st->single) {
+    st->locs[0] = q; st->sp[0] = sp; st->n = 1;
+    *act = TA_DONE;
+    return close_menu(st);
+  }
   if (st->menu_sel == 0) {
     if (!toggle_pick(st, q, sp)) { uint16_t d = close_menu(st); return d | set_full_warn(st); }
     return close_menu(st);

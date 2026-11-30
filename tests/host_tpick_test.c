@@ -269,9 +269,69 @@ static void test_dirty(void) {
   d = act_key(&st, TP_KEY_DOWN, &a);  CHECK(d == TP_D_FOOTER && !st.warn);
 }
 
+static TradeLoc bloc(int box, int slot) { TradeLoc q; q.kind = TLOC_BOX; q.pslot = 0; q.box = (uint8_t)box; q.bslot = (uint8_t)slot; return q; }
+static TradeLoc ploc(int p) { TradeLoc q; q.kind = TLOC_PARTY; q.pslot = (uint8_t)p; q.box = 0; q.bslot = 0; return q; }
+static void fill_single(TpState* st) {
+  for (int i = 0; i < 6; i++) st->cell_sp[i] = (uint16_t)(300 + i);
+  st->egg_mask = 1u << 3;
+  for (int i = 0; i < 3; i++) st->party_sp[i] = (uint16_t)(310 + i);
+}
+
+static void test_single(void) {
+  TpAct a;
+  TradeLoc taken[2] = { bloc(2, 1), ploc(1) };
+  uint8_t no[2] = { 1, 2 };
+  TpState st;
+  tpick_init_single(&st, 1, taken, no, 2, NULL, NULL, 2);
+  fill_single(&st);
+  CHECK(st.single == 1 && st.box == 2 && st.cur == 0 && st.focus == TF_GRID);
+  CHECK(tpick_order(&st, bloc(2, 1)) == 1 && tpick_order(&st, ploc(1)) == 2 && tpick_order(&st, bloc(2, 0)) == 0);
+  { TradeLoc junk = ploc(1); junk.box = 9; junk.bslot = 7; CHECK(tpick_order(&st, junk) == 2); }
+  /* taken: A warns "In pair N", no menu */
+  st.cur = 1;
+  act_key(&st, TP_KEY_A, &a);
+  CHECK(st.focus == TF_GRID && st.warn && strcmp(st.warn, "In pair 1") == 0 && a == TA_NONE);
+  /* egg: refused as before */
+  st.cur = 3;
+  act_key(&st, TP_KEY_A, &a);
+  CHECK(st.focus == TF_GRID && st.warn && strcmp(st.warn, "Eggs can't trade") == 0);
+  /* free: menu, TRADE THIS -> DONE with one pick */
+  st.cur = 2;
+  act_key(&st, TP_KEY_A, &a); CHECK(st.focus == TF_MENU && st.menu_sel == 0);
+  { const char* rows[3]; bool en[3]; char tb[32]; tpick_menu_rows(&st, rows, en, tb); CHECK(strcmp(rows[0], "TRADE THIS") == 0 && en[0]); }
+  act_key(&st, TP_KEY_A, &a);
+  CHECK(a == TA_DONE && st.n == 1 && st.sp[0] == 302 && st.locs[0].kind == TLOC_BOX && st.locs[0].box == 2 && st.locs[0].bslot == 2);
+  /* the DONE tab is unreachable and START with nothing picked warns */
+  tpick_init_single(&st, 0, NULL, NULL, 0, NULL, NULL, 0); fill_single(&st);
+  st.focus = TF_TABS; st.tab = 0;
+  act_key(&st, TP_KEY_RIGHT, &a); CHECK(st.tab == 0);
+  act_key(&st, TP_KEY_START, &a); CHECK(a == TA_NONE && st.warn);
+  /* B cancels from the grid; B in the menu only closes it */
+  tpick_init_single(&st, 0, NULL, NULL, 0, NULL, NULL, 0); fill_single(&st);
+  act_key(&st, TP_KEY_B, &a); CHECK(a == TA_CANCEL);
+  /* edit: the edited loc is not taken; cursor opens on it (box and cell) */
+  { TradeLoc t3[2] = { bloc(5, 4), bloc(5, 6) }; uint8_t n3[2] = { 1, 2 }; TradeLoc ed = bloc(5, 6);
+    tpick_init_single(&st, 0, t3, n3, 2, &ed, NULL, 0); fill_single(&st);
+    CHECK(st.box == 5 && st.cur == 6 && st.n_taken == 1 && tpick_order(&st, bloc(5, 6)) == 0 && tpick_order(&st, bloc(5, 4)) == 1);
+    st.cur = 2; act_key(&st, TP_KEY_A, &a); act_key(&st, TP_KEY_A, &a); CHECK(a == TA_DONE); }
+  /* start_loc: box cell, and a party loc opens the party view on it */
+  { TradeLoc sl = bloc(7, 29);
+    tpick_init_single(&st, 0, NULL, NULL, 0, NULL, &sl, 0);
+    CHECK(st.box == 7 && st.cur == 29 && st.focus == TF_GRID); }
+  { TradeLoc sl = ploc(2), ed = ploc(2);
+    tpick_init_single(&st, 0, NULL, NULL, 0, &ed, &sl, 4); fill_single(&st);
+    CHECK(st.focus == TF_PARTY && st.pcur == 2 && st.box == 4);
+    act_key(&st, TP_KEY_A, &a); CHECK(st.focus == TF_MENU && st.under == TF_PARTY);
+    act_key(&st, TP_KEY_A, &a); CHECK(a == TA_DONE && st.locs[0].kind == TLOC_PARTY && st.locs[0].pslot == 2 && st.sp[0] == 312); }
+  { TradeLoc tp = ploc(1); uint8_t n1 = 3;
+    tpick_init_single(&st, 0, &tp, &n1, 1, NULL, NULL, 0); fill_single(&st);
+    st.focus = TF_PARTY; st.pcur = 1;
+    act_key(&st, TP_KEY_A, &a); CHECK(st.focus == TF_PARTY && st.warn && strcmp(st.warn, "In pair 3") == 0); }
+}
+
 int main(void) {
   test_edges(); test_banner_tabs(); test_party(); test_picks(); test_max8(); test_side1();
-  test_refusals_start_cancel(); test_dirty();
+  test_refusals_start_cancel(); test_dirty(); test_single();
   printf("host_tpick: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

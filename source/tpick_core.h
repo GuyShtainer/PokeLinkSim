@@ -34,6 +34,11 @@ typedef struct {
   uint8_t  party_egg_mask;          /* bit i: party slot i is an egg / bad egg    */
   const char* warn;                 /* shown in the footer for one keypress       */
   char     warn_buf[24];            /* backing store for formatted warnings       */
+  /* single-pick mode (Trade UI v2 S3): one mon for one side of one pair */
+  uint8_t  single;                  /* 1 = single-pick mode                       */
+  uint8_t  n_taken;                 /* mons already in the list on this side      */
+  TradeLoc taken[TP_MAX];           /* their locs (the edited row's loc excluded)  */
+  uint8_t  taken_no[TP_MAX];        /* their 1-based pair numbers                 */
 } TpState;
 
 /* GBA REG_KEYINPUT bit values (== tonc's KEY_*; main.c _Static_asserts the match). */
@@ -50,13 +55,25 @@ typedef enum { TA_NONE, TA_LOAD_BOX, TA_OPEN_PARTY, TA_CLOSE_PARTY, TA_SUMMARY,
 void tpick_init(TpState* st, int side, int required, const uint16_t* prev_sp, int prev_n,
                 int start_box);
 
+/* Single-pick mode: the picker returns after ONE mon (TRADE THIS sets locs[0], n = 1 and
+ * gives TA_DONE; the DONE tab is unreachable). `taken` locs (pair numbers `taken_pair_no`)
+ * refuse with "In pair N" and show their number via tpick_order. `edit_loc` (may be NULL)
+ * is the row being edited: never "taken", and where the cursor starts. `start_loc` (may be
+ * NULL) wins over edit_loc for the start; with neither the cursor opens on cell 0 of
+ * `cur_box`. A party start loc opens the party view (focus TF_PARTY, pcur on it); a box
+ * start loc sets box/cur (the caller loads that box). Cell flags are the loader's. */
+void tpick_init_single(TpState* st, int side, const TradeLoc taken[],
+                       const uint8_t taken_pair_no[], int n_taken, const TradeLoc* edit_loc,
+                       const TradeLoc* start_loc, uint8_t cur_box);
+
 /* One keypress. `hit` = KEY_* edge mask, `rep` = auto-repeat d-pad mask (tonc bit
  * values, see TP_KEY_*).
  * Returns the TP_D_* parts to redraw (0 for a key that changes nothing) and sets
  * *act to what the caller must do. */
 uint16_t tpick_key(TpState* st, uint16_t hit, uint16_t rep, TpAct* act);
 
-/* 1-based pick order of `loc`, 0 when not picked. */
+/* 1-based pick order of `loc`, 0 when not picked; in single mode the pair number of a
+ * taken loc. */
 int tpick_order(const TpState* st, TradeLoc loc);
 /* The TradeLoc the cursor (or the open menu) refers to; false on a tab/banner. */
 bool tpick_cur_loc(const TpState* st, TradeLoc* out);
