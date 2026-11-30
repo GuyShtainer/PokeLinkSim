@@ -408,11 +408,11 @@ static void t_full(int k) {
 }
 
 /* R free fragments of exactly the clusters the image needs, separated by used clusters. */
-static bool frag_layout(uint32_t runs_wanted) {
+static bool frag_layout_x(uint32_t runs_wanted, uint32_t mult) {
   uint32_t csz = (uint32_t)g_fs.csize * 512u, nc = (g_plan.total + csz - 1u) / csz;
-  uint32_t h = nc / runs_wanted, i; char nm[16]; FIL f;
+  uint32_t h = nc * mult / runs_wanted, i; char nm[16]; FIL f;
   for (i = 0; i < runs_wanted; i++) {
-    uint32_t hc = (i + 1u == runs_wanted) ? nc - (runs_wanted - 1u) * h : h;
+    uint32_t hc = (i + 1u == runs_wanted) ? nc * mult - (runs_wanted - 1u) * h : h;
     snprintf(nm, sizeof nm, "/H%03u", (unsigned)i);
     if (f_open(&f, nm, FA_CREATE_ALWAYS | FA_WRITE | FA_READ) != FR_OK) return false;
     if (f_expand(&f, (FSIZE_t)hc * csz, 1) != FR_OK) { f_close(&f); return false; }
@@ -434,8 +434,9 @@ static bool frag_layout(uint32_t runs_wanted) {
     snprintf(nm, sizeof nm, "/H%03u", (unsigned)i);
     if (f_unlink(nm) != FR_OK) return false;
   }
-  return free_scan() == nc;
+  return free_scan() == nc * mult;
 }
+static bool frag_layout(uint32_t runs_wanted) { return frag_layout_x(runs_wanted, 1u); }
 
 static void t_frag(int k) {
   static const uint32_t rr[3] = { 60, 61, 64 };
@@ -594,6 +595,33 @@ static void t_stale_chain(int k) {
   st = run(&r);
   check("stale_chain_refused", st == FU_SHARED_CHAIN && exists(TMP) && !exists(OUT) && free_scan() == before &&
         file_crc("/saves.sav", &len) == want_crc && len == sizeof sav, "a torn stale chain was followed or the run went on");
+}
+
+/* R1: a clean cut inside step 2's allocation (alloc_by_seek on a fragmented card) leaves tmp with a
+ * chain longer than its size. The rerun must unlink it and finish, not refuse FU_SHARED_CHAIN. */
+static void t_stale_alloc_cut(int k) {
+  FuseResult r; FuStatus st; unsigned long w; long c; int bad = 0, tries = 0; char why[100] = "";
+  if (!mk_card(k)) return;
+  /* 3x the image in 120 holes (slack for the clusters a cut strands on exFAT), none holds the image */
+  if (!frag_layout_x(120, 3u)) { report("stale_alloc_cut_setup", k, "could not build the fragment layout"); return; }
+  rd_snapshot();
+  w = rd_writes;
+  g_th = h_count; g_phase_n = 0;
+  st = run(&r); clear_hooks();
+  if (st != FU_OK || r.runs < 2u) { report("stale_alloc_cut_setup", k, "uncut run on the fragmented card failed or was contiguous"); return; }
+  w = g_w0 - w;                                   /* sectors written before tick 0: the allocation */
+  for (c = 1; c <= (long)w + 1; c += 4) {
+    rd_restore();
+    if (!remount()) { report("stale_alloc_cut_setup", k, "remount"); return; }
+    rd_cut_sectors = c;
+    (void)run(&r);
+    remount();
+    st = run(&r);
+    tries++;
+    if (!(st == FU_OK && file_is_image(OUT) && !exists(TMP)) && !bad) snprintf(why, sizeof why, "cut %ld of %lu: rerun st=%d", c, w, (int)st);
+    if (!(st == FU_OK && file_is_image(OUT) && !exists(TMP))) bad++;
+  }
+  check("stale_alloc_cut_rerun", bad == 0 && tries > 8, why[0] ? why : "too few cuts tried");
 }
 
 /* m3: a byte of out corrupted after the swap is caught by the 1-MiB samples. */
@@ -913,7 +941,7 @@ int main(void) {
   for (k = 0; k < 2; k++) {
     clear_hooks();
     t_happy(k); t_io_fail(k); t_lie(k); t_balance(k); t_full(k); t_frag(k); t_cancel(k);
-    t_magic(k); t_swallowed(k); t_swap_fail(k); t_garbage_tail(k); t_stale_chain(k); t_sample_flip(k); t_expand_cut(k); t_unlink_cut_old(k); t_job_guards(k); t_reopen_family(k); t_shared(k); t_scratch_rom(k); t_pat(k);
+    t_magic(k); t_swallowed(k); t_swap_fail(k); t_garbage_tail(k); t_stale_chain(k); t_stale_alloc_cut(k); t_sample_flip(k); t_expand_cut(k); t_unlink_cut_old(k); t_job_guards(k); t_reopen_family(k); t_shared(k); t_scratch_rom(k); t_pat(k);
     t_hints(k); t_outguard(k); t_outdir(k); t_free(k);
   }
   printf("CASES %d/%d\n", g_pass, g_total);

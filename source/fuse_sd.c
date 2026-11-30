@@ -217,6 +217,9 @@ static FuStatus stale_chain_ok(Ctx* c) {
   FRESULT fr = f_open(c->fp, c->j->tmp, FA_READ);
   uint32_t used, i, walked = 0u, want, csz;
   if (fr != FR_OK) return missing(fr) ? FU_OK : FU_IO;
+  /* R1: a cut in step 2's allocation leaves a chain longer than the size (FAT written before the
+   * directory size): consistent, owned by tmp alone. A finished tmp is larger than the ROM. */
+  if (f_size(c->fp) <= FUSE_ROM_BYTES) { (void)f_close(c->fp); return FU_OK; }
   c->map[0] = MAP_DWORDS;
   c->fp->cltbl = c->map;
   fr = f_lseek(c->fp, CREATE_LINKMAP);
