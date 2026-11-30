@@ -140,6 +140,32 @@ static void run_dup(int side_b) {
   rd_free();
 }
 
+/* The same file under two spellings (FatFs resolves "." , a trailing dot on a folder or file name)
+ * must be refused by FILE IDENTITY before any read or write, in both entry points. */
+static void run_same(void) {
+  static const TradeLoc l1 = {TLOC_BOX,0,0,1};
+  static const TradeLoc l2[2] = { {TLOC_BOX,0,0,1}, {TLOC_BOX,0,0,2} };
+  static const char* const alias[3] = { "/saves/./X.sav", "/saves./X.sav", "/saves/X.sav." };
+  CHECK(mount_fresh(), "same: mount");
+  CHECK(f_mkdir("/saves") == FR_OK, "same: mkdir");
+  CHECK(put_file("/saves/X.sav", g_fix[0], g_fix_len[0]), "same: copy fixture");
+  uint32_t c0x = crc_of("/saves/X.sav", NULL);
+  for (int i = 0; i < 3; i++) {
+    for (int commit = 0; commit < 2; commit++) {
+      uint32_t c0 = g_sf_read_full_calls;
+      SfStatus st = sf_trade_multi(alias[i], l2, "/saves/X.sav", l2, 2, commit, true, g_work, NULL);
+      CHECK(st == SF_ERR_SAME, "same multi '%s' commit %d: status %d != SF_ERR_SAME", alias[i], commit, (int)st);
+      st = sf_trade(alias[i], &l1, "/saves/X.sav", &l1, commit, true, g_work, NULL);
+      CHECK(st == SF_ERR_SAME, "same single '%s' commit %d: status %d != SF_ERR_SAME", alias[i], commit, (int)st);
+      CHECK(g_sf_read_full_calls == c0, "same '%s': the guard read a save", alias[i]);
+    }
+    CHECK(crc_of("/saves/X.sav", NULL) == c0x, "same '%s': the file changed", alias[i]);
+    CHECK(!exists("/saves/X.sav.bak") && !exists("/saves/X.sav.tmp"), "same '%s': left a .bak/.tmp", alias[i]);
+  }
+  f_mount(0, "", 0);
+  rd_free();
+}
+
 int main(void) {
   const char* dir = getenv("PLS_FIXTURES");
   const char* req = getenv("PLS_SF_REQUIRE");
@@ -158,6 +184,7 @@ int main(void) {
   run_n(6, GOLDEN_N6_A, GOLDEN_N6_B);
   run_dup(0);
   run_dup(1);
+  run_same();
   if (g_fail) { printf("host_sf: %d FAILED\n", g_fail); return 1; }
   printf("host_sf: all passed\n");
   return 0;

@@ -2051,6 +2051,7 @@ static void run_trade_flow(void) {
   static TradeResult tr[TRADE_UI_MAX];
   SfStatus st = sf_trade_multi(pathA, locsA, pathB, locsB, nA, false, bak, g_save, tr);
   log_flush_to_sd(LOG_PATH);
+  if (st == SF_ERR_SAME) { result_screen("TRADE REFUSED", UI_WARN, "Both picks are the same", "save file. Nothing written."); return; }
   if (st != SF_OK) { result_screen("TRADE CHECK FAILED", UI_WARN, sf_status_str(st), "Nothing written."); return; }
 
   if (!trade_confirm_multi(&eA, &eB, tr, nA)) { play_jingle(SFX_CANCEL, 18); return; }
