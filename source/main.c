@@ -3189,7 +3189,7 @@ static void app_settings(void) {
       }
       continue;
     }
-    if (sel == 10) { if (hit & KEY_A) fuse_row_a(); continue; }
+    if (sel == 10 && (hit & KEY_A)) { fuse_row_a(); continue; }   /* only A is the Fuse row's; UP/DOWN must still leave it */
     if (sel == 9 && (hit & KEY_A)) { pick_art_rom(); continue; }
     if (sel == 9 && (hit & KEY_SELECT)) { romart_close(); config_set_art_rom(""); continue; }
     int d = (mv & KEY_RIGHT) ? 1 : (mv & KEY_LEFT) ? -1 : 0;
