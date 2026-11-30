@@ -2690,14 +2690,14 @@ static void art_rom_start_dir(void) {      /* the current ROM's folder, else the
 typedef enum { EX_YES, EX_NO, EX_READ } ExactRes;
 static ExactRes exact_done(ExactRes r) { s_exact_res = (uint16_t)(1u + (unsigned)r); return r; }
 #define EXACT_CHUNK 0x8000u
-static void exact_progress(uint32_t done) {
+static void exact_progress(const char* title, uint32_t done) {
   char l[FT_LINE_MAX];
-  ui_clear(); ui_app_bar(ft_title_fuse, NULL);
+  ui_clear(); ui_app_bar(title, NULL);
   ui_text(6, 18, UI_DIM, ft_checking_game);
   ft_line_progress(l, done, FUSE_ROM_BYTES);
   ui_text(6, 30, UI_TEXT, l);
 }
-static ExactRes rom_exact(void) {
+static ExactRes rom_exact(const char* title) {
   uint32_t cap = 0, crc = 0;
   uint8_t* buf = app_borrow_save(&cap);
   char code[4];
@@ -2705,7 +2705,7 @@ static ExactRes rom_exact(void) {
   if (buf == NULL || cap < EXACT_CHUNK) return exact_done(EX_READ);
   if (romart_size() != FUSE_ROM_BYTES) return exact_done(EX_NO);
   for (uint32_t off = 0; off < FUSE_ROM_BYTES; off += EXACT_CHUNK) {
-    if ((off & 0x7FFFFu) == 0) exact_progress(off);        /* every 512 KiB, between chunks */
+    if ((off & 0x7FFFFu) == 0) exact_progress(title, off);        /* every 512 KiB, between chunks */
     if (!romart_read_raw(off, buf, EXACT_CHUNK)) return exact_done(EX_READ);
     if (off == 0) { memcpy(code, buf + 0xAC, 4); rev = buf[0xBC]; }
     crc = fuse_crc32_fast(crc, buf, EXACT_CHUNK);
@@ -2723,7 +2723,7 @@ static void not_exact_box(void) {
 
 static bool art_rom_try(const char* path) {  /* register path; on failure reopen the previous ROM */
   if (romart_open(path)) {
-    ExactRes ex = rom_exact();
+    ExactRes ex = rom_exact("Settings");
     if (ex == EX_YES) {
       config_set_art_rom(path);
       config_save(CONFIG_PATH);
@@ -3188,7 +3188,7 @@ static void fuse_flow(void) {
     else if (pr == FP_CLEAN) (void)box_wait(FT_BOX_CLEAN, NULL, false);
     else if (pr == FP_OTHER) { FuseResult r = { FU_PLAN, 0, false, 0, 0, 0 }; fuse_result_screen(b, &r, false); }
     else {
-      ExactRes ex = rom_exact();            /* F3c: whole-file CRC32 against the table, before Confirm */
+      ExactRes ex = rom_exact(ft_title_fuse); /* F3c: whole-file CRC32 against the table, before Confirm */
       if (ex == EX_NO) not_exact_box();
       else if (ex == EX_READ) { FuseResult r = { FU_PLAN, 0, false, 0, 0, 0 }; fuse_result_screen(b, &r, false); }
       else if (fuse_confirm(b, &pl, old)) {

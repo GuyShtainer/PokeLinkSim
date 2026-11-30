@@ -245,7 +245,7 @@ def e5() -> tuple[int, int]:
     drop(img)
     img = card("e5b", "Emerald", "--flip")        # no Art ROM yet, so an accepted pick would change settings.ini
     sh("sh", "-c", f"printf 'last_dir=/saves\\n' > {W}/s.ini && {VI} patch {img} /pokelinksim/settings.ini {W}/s.ini")
-    steps = (NAV + f",UP,w30,A,w100,DOWN,DOWN,DOWN,A,w60,@artrom_pick_flipped,DOWN,n:A,w{EXW},@artrom_not_exact,peek32:s_exact_res+0:ex,B,w60,@artrom_after_box")
+    steps = (NAV + f",UP,w30,A,w100,DOWN,DOWN,DOWN,A,w60,@artrom_pick_flipped,DOWN,n:A,w1500,@artrom_checking,w{EXW - 1500},@artrom_not_exact,peek32:s_exact_res+0:ex,B,w60,@artrom_after_box")
     rc, out = chain(img, steps, "e5-artrom", unchanged=True)
     ini = cat(img, "/pokelinksim/settings.ini").decode("latin-1")
     case("picking the flipped game as the Art ROM: Not an exact dump box; nothing saved (card diff = log only, no art_rom=)",
