@@ -263,7 +263,11 @@ static uint16_t try_done(TpState* st, TpAct* act) {
 /* Keys every non-menu focus shares: B, START, L, R. Returns true when consumed. */
 static bool common_keys(TpState* st, uint16_t hit, TpAct* act, uint16_t* dirty) {
   if (hit & TP_KEY_B) { if (st->focus != TF_PARTY) { *act = TA_CANCEL; return true; } return false; }
-  if (hit & TP_KEY_START) { *dirty |= try_done(st, act); return true; }
+  if (hit & TP_KEY_START) {
+    if (st->single) { *dirty |= set_warn(st, "A on a mon to pick"); return true; }
+    *dirty |= try_done(st, act);
+    return true;
+  }
   if (hit & TP_KEY_L) { *dirty |= box_step(st, -1, act); return true; }
   if (hit & TP_KEY_R) { *dirty |= box_step(st, +1, act); return true; }
   return false;

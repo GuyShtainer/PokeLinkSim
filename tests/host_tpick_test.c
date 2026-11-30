@@ -306,6 +306,7 @@ static void test_single(void) {
   st.focus = TF_TABS; st.tab = 0;
   act_key(&st, TP_KEY_RIGHT, &a); CHECK(st.tab == 0);
   act_key(&st, TP_KEY_START, &a); CHECK(a == TA_NONE && st.warn);
+  CHECK(strcmp(st.warn, "A on a mon to pick") == 0);   /* L1-4 */
   /* B cancels from the grid; B in the menu only closes it */
   tpick_init_single(&st, 0, NULL, NULL, 0, NULL, NULL, 0); fill_single(&st);
   act_key(&st, TP_KEY_B, &a); CHECK(a == TA_CANCEL);
