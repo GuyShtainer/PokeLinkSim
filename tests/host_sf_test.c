@@ -101,8 +101,10 @@ static void run_n(int n, uint32_t gold_a, uint32_t gold_b) {
   uint32_t ga = crc_of("/a.sav", NULL), gb = crc_of("/b.sav", NULL);
   printf("n=%d crcA=0x%08X crcB=0x%08X dry_reads=%u commit_reads=%u rd_reads=%lu\n",
          n, ga, gb, (unsigned)dry, (unsigned)com, rd_reads - reads0);
-  CHECK(ga == gold_a, "n=%d A crc 0x%08X != golden 0x%08X", n, ga, gold_a);
-  CHECK(gb == gold_b, "n=%d B crc 0x%08X != golden 0x%08X", n, gb, gold_b);
+  if (!getenv("PLS_SF_CARD"))   /* PLS_SF_CARD=1: other input saves, only produce the outputs (mk_golden_card.sh) */
+    CHECK(ga == gold_a, "n=%d A crc 0x%08X != golden 0x%08X", n, ga, gold_a);
+  if (!getenv("PLS_SF_CARD"))
+    CHECK(gb == gold_b, "n=%d B crc 0x%08X != golden 0x%08X", n, gb, gold_b);
   CHECK(ga != ca0 && gb != cb0, "n=%d commit left a save unchanged", n);
   if (n == 6) {
     CHECK(dry == READS_DRY_N6, "n=6 dry-run sf_read_full calls %u != %u", (unsigned)dry, READS_DRY_N6);
