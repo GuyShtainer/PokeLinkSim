@@ -9,6 +9,9 @@ box 5 (30 icons) and asserts:
   A2  after w4800 every pls_probe_vc value is >= 160 (the swap pass returned inside vblank)
   A3  when s_pose flips, one frame later all 30 s_frame_shown[s] == s_pose (the pump drained the odd half)
   A4  after a poke at s_cache+15360 (the canary), s_cache is 0 within 70 frames
+Two more, because the review's four left two guards unwatched (L8 mutation run):
+  A5  a canary poke on the flip frame (odd half still pending): the NEXT frame's pump must not swap
+  A6  a box flip taken while s_pose == 1: every cached slot joins the pose at once (put_icon's join)
 Prints one PASS/FAIL line per assertion; exit 1 when any fails.
 
     /usr/local/bin/python3 tools/swap_probe.py --rom PokeLinkSim-probe.gba --out DIR
@@ -54,22 +57,54 @@ def check(runner: Runner) -> list[tuple[str, bool, str]]:
         prev = pose
     res.append(("A3 pump drains 30/30 one frame after a flip", flips >= 3 and not bad,
                 f"flips={flips} {'; '.join(bad[:2])}"))
-    runner.run(IDLE_TOTAL - ran)
+    # A6: flip boxes (L then R) just after a pose flip to 1; the loaded slots must already show pose 1.
+    joined, trials, bad6 = 0, 0, []
+    for key in ("L", "R", "L", "R"):
+        for _ in range(80):
+            prev = runner.peek_u8("s_pose"); runner.run(1)
+            if prev == 0 and runner.peek_u8("s_pose") == 1:
+                break
+        runner.run(1)
+        runner.tap(key)
+        if runner.peek_u8("s_pose") != 1:
+            continue                        # the pose flipped back during the load: no verdict
+        runner.run(2)
+        trials += 1
+        pose = runner.peek_u8("s_pose")
+        wrong = [i for i in range(30) if runner.peek_u8("s_cache_ok", i)
+                 and runner.peek_u8("s_frame_shown", i) != pose]
+        if pose == 1 and wrong:
+            bad6.append(f"{key}: slots {wrong} not on pose 1")
+        elif pose == 1:
+            joined += 1
+    res.append(("A6 box flip at pose 1 joins the pose", trials >= 2 and not bad6,
+                f"trials={trials} joined={joined} {'; '.join(bad6[:2])}"))
+    runner.run(max(0, IDLE_TOTAL - ran))
     n = runner.peek_u32("pls_probe_n")
     vc = [runner.peek_u8("pls_probe_vc", i) for i in range(min(n, 256))]
     low = [v for v in vc if v < VBLANK_MIN]
     res.append(("A2 vblank returns >= 160", len(vc) >= 200 and not low,
                 f"n={n} min={min(vc) if vc else None} max={max(vc) if vc else None} under={len(low)}"))
     base = runner.peek_u32("s_cache")
+    # A5: poke on the flip frame, then one frame: the pump has odd slots pending and must refuse.
+    for _ in range(80):
+        prev = runner.peek_u8("s_pose"); runner.run(1)
+        if runner.peek_u8("s_pose") != prev:
+            break
     runner.core.memory.u32.raw_write(base + CANARY_OFF, 0xDEADBEEF)
+    runner.run(1)
+    pose = runner.peek_u8("s_pose")
+    odd = [i for i in range(1, 30, 2) if runner.peek_u8("s_cache_ok", i)
+           and runner.peek_u8("s_frame_shown", i) == pose]
+    res.append(("A5 pump refuses on a bad canary", not odd, f"odd slots swapped anyway: {odd}"))
     zero = 0
     for k in range(70):
-        runner.run(1)
         if runner.peek_u32("s_cache") == 0:
             zero = k + 1
             break
+        runner.run(1)
     res.append(("A4 canary poke zeroes s_cache <= 70 frames", base != 0 and zero > 0,
-                f"s_cache was {base:#x}, zero after {zero} frames"))
+                f"s_cache was {base:#x}, " + (f"zero after {zero - 1} more frames" if zero else "NOT zeroed in 70 frames")))
     return res
 
 
