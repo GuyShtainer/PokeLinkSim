@@ -116,12 +116,13 @@ static void test_evo(void) {
   char l1[31], l2[31];
   tl_evo_lines(64, 65, "SHOCK", "FireRed", 2, l1, l2);
   CHECK(strcmp(l1, "KADABRA evolved into ALAKAZAM!") == 0);
-  CHECK(strcmp(l2, "It now lives in SHOCK (save 2)") == 0 && strlen(l2) == 30);   /* name part cut, suffix kept */
+  CHECK(strcmp(l2, "Save 2: SHOCK's FireRed") == 0);
   tl_evo_lines(64, 65, "GUYA", "Emerald", 1, l1, l2);
-  CHECK(strlen(l2) == 30 && strcmp(l2 + 22, "(save 1)") == 0);
+  CHECK(strcmp(l2, "Save 1: GUYA's Emerald") == 0);
+  tl_evo_lines(64, 65, "ABCDEFG", "FireRed/LeafGreen", 2, l1, l2);
+  CHECK(strlen(l2) == 30 && strncmp(l2, "Save 2: ABCDEFG's FireRed", 25) == 0 && strlen(l1) <= 30);
   tl_evo_lines(64, 65, "VERYLONGNAME", "FireRed/LeafGreen", 2, l1, l2);
-  CHECK(strlen(l2) == 30 && strlen(l1) <= 30);
-  CHECK(strcmp(l2 + strlen(l2) - 8, "(save 2)") == 0);
+  CHECK(strncmp(l2, "Save 2: ", 8) == 0 && strlen(l2) <= 30 && strlen(l1) <= 30);
 }
 
 static void test_game_label(void) {

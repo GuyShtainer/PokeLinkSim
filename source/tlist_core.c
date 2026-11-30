@@ -161,20 +161,15 @@ void tl_evo_lines(uint16_t given_sp, uint16_t final_sp, const char* trainer,
   n = put_str(l1, n, 31, " evolved into ");
   n = put_str(l1, n, 31, gen3_species_name(final_sp));
   (void)put_str(l1, n, 31, "!");
-  /* suffix first; only the trainer/game middle is cut so "(save N)" always survives */
-  char mid[64];
-  int m = put_str(mid, 0, 64, trainer);
-  m = put_str(mid, m, 64, "'s ");
-  (void)put_str(mid, m, 64, label);
-  char suf[16];
-  int sl = put_str(suf, 0, 16, " (save ");
-  sl = put_int(suf, sl, 16, saveno);
-  sl = put_str(suf, sl, 16, ")");
-  int room = 30 - 16 - sl;
+  /* "Save N: <trainer>'s <label>": trainer kept whole (<= 7), only the game label is cut */
+  n = put_str(l2, 0, 31, "Save ");
+  n = put_int(l2, n, 31, saveno);
+  n = put_str(l2, n, 31, ": ");
+  n = put_str_n(l2, n, 31, trainer, 30 - n);
+  n = put_str(l2, n, 31, "'s ");
+  int room = 30 - n;
   if (room < 0) room = 0;
-  n = put_str(l2, 0, 31, "It now lives in ");
-  n = put_str_n(l2, n, 31, mid, room);
-  (void)put_str(l2, n, 31, suf);
+  (void)put_str_n(l2, n, 31, label, room);
 }
 
 /* ---- game label ---- */
