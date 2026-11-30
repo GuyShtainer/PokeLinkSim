@@ -7,6 +7,7 @@
  * (67): pk_evolve, then pk_evolution_rename (a custom nickname stays; the tool prints
  * it), the held item cleared if it is an Everstone (195), then the checksum of each
  * touched sector is recomputed. Exit 0 only when both outputs were written. */
+#include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,6 +32,7 @@ static uint32_t box_mon_off(int box, int bslot) {
  * (a record can straddle a section boundary), and recomputes each touched sector's
  * checksum when writing. Returns 0 on success. */
 static int pc_rw(uint8_t* save, int slot, uint32_t off, uint8_t* buf, int write) {
+  assert(save && buf && slot >= 0 && slot < 2);
   uint32_t len = BOX_MON_BYTES;
   for (int guard = 0; len && guard < 3; guard++) {
     uint32_t sec = off / G3_SECTOR_DATA_SIZE, ino = off % G3_SECTOR_DATA_SIZE;
@@ -64,11 +66,15 @@ static int load(const char* path, size_t* n) {
 
 static int evolve_one(const char* in, const char* out, int box, int bslot, uint16_t old_sp, uint16_t new_sp) {
   size_t n;
+  assert(in && out && box >= 0 && bslot >= 0 && bslot < G3_IN_BOX);
   if (load(in, &n)) return 1;
   Gen3SaveInfo info;
   if (!gen3_parse_into(g_buf, (uint32_t)n, &info, g_sb1) || !info.sb1_ok) { fprintf(stderr, "%s: parse failed\n", in); return 1; }
   uint8_t rec[BOX_MON_BYTES];
   uint32_t off = box_mon_off(box, bslot);
+  /* pc_rw's checksum sums 3968 B per section; the last PC section is shorter, so the
+   * record must lie inside sections 5..12 (8 full sections). */
+  assert(off + BOX_MON_BYTES <= 8u * 3968u);
   if (pc_rw(g_buf, info.slot, off, rec, 0)) { fprintf(stderr, "%s: PC read failed\n", in); return 1; }
   PkMon before;
   if (!pk_decode_mon(rec, false, &before) || before.species != old_sp) {
@@ -85,7 +91,9 @@ static int evolve_one(const char* in, const char* out, int box, int bslot, uint1
   }
   if (pc_rw(g_buf, info.slot, off, rec, 1)) { fprintf(stderr, "%s: PC write failed\n", in); return 1; }
   FILE* f = fopen(out, "wb");
-  if (!f || fwrite(g_buf, 1, n, f) != n || fclose(f) != 0) { fprintf(stderr, "cannot write %s\n", out); return 1; }
+  int wrote = f && fwrite(g_buf, 1, n, f) == n;
+  int closed = f && fclose(f) == 0;   /* always closed, even after a short write */
+  if (!wrote || !closed) { fprintf(stderr, "cannot write %s\n", out); return 1; }
   char nick[11]; int k = 0;
   for (; k < 10 && rec[8 + k] != 0xFF; k++) nick[k] = gen3_decode_char(rec[8 + k]);
   nick[k] = 0;
