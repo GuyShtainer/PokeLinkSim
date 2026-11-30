@@ -181,9 +181,9 @@ static void draw_left(const PkMon* p, PortraitMode pm) {
   if (pm == PM_ICON) {
     if (s_icon_fn) s_icon_fn(30, 30, s_icon_ctx);   /* caller draws (e.g. from OBJ VRAM, or the text tag) */
     else if (!art_icon32(30, 30, p->species, p->isEgg || p->isBadEgg, AD_NORMAL))
-      ui_text(28, 42, UI_DIM, "(no art)");
+      ui_ptext(46 - ui_ptext_w("(no art)") / 2, 42, UI_DIM, "(no art)");
   } else if (pm == PM_NOART) {
-    ui_text(28, 42, UI_DIM, "(no art)");
+    ui_ptext(46 - ui_ptext_w("(no art)") / 2, 42, UI_DIM, "(no art)");
   }
   if (p->isShiny) ui_text(70, 16, C_HOT, "*");
 
@@ -300,14 +300,14 @@ static void card_moves(const PkMon* p, bool contest) {
 
 static void card_origin(const PkMon* p) {
   int x = 98, y = 28; char b[48];
-  ui_text(x, y, C_KEY, "Ball"); { char bl[24]; ui_truncate(bl, pk_item_name(p->pokeball), 10); ui_text(x + 60, y, C_VAL, bl); } y += 10;
+  ui_text(x, y, C_KEY, "Ball"); ui_ptext_fit(x + 60, y, INFO_W - 60, C_VAL, pk_item_name(p->pokeball)); y += 10;
   ui_text(x, y, C_KEY, "Met Lv"); siprintf(b, "%u", (unsigned)p->metLevel); ui_text(x + 60, y, C_VAL, b);
   if (p->metLevel == 0 && !p->isEgg) ui_ptext(x + 80, y, UI_OK, "hatched");
   y += 10;
   { int r = region_of(p->metLocation);
     ui_text(x, y, C_KEY, "Region"); ui_ptext_fit(x + 60, y, INFO_W - 60, r < 0 ? UI_WARN : C_VAL, region_name(r)); } y += 10;
   ui_text(x, y, C_KEY, "Loc"); ui_ptext_fit(x + 60, y, INFO_W - 60, C_VAL, pk_location_name(p->metLocation)); y += 10;
-  ui_text(x, y, C_KEY, "Origin"); ui_text(x + 60, y, C_HOT, pk_metgame_name(p->metGame)); y += 13;
+  ui_text(x, y, C_KEY, "Origin"); ui_ptext_fit(x + 60, y, INFO_W - 60, C_HOT, pk_metgame_name(p->metGame)); y += 13;
   siprintf(b, "OT %s", p->otName); ui_ptext_fit(x, y, INFO_W, UI_DIM, b); y += 9;
   siprintf(b, "TID %05u", (unsigned)(p->otId & 0xFFFF)); ui_text(x, y, UI_DIM, b); y += 9;
   siprintf(b, "SID %05u", (unsigned)(p->otId >> 16));    ui_text(x, y, UI_DIM, b); y += 10;
