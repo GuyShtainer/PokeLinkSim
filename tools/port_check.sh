@@ -69,7 +69,7 @@ row source/rom_lz77.h      36  42 source/map_render.h    108 114
 
 # --- L2 summary-full: sprite reader + animation family table (whole-file ports) ---
 # --- F1 fuse: find_records (verbatim; the rest of fuse_rom.py is adapted)
-row tools/fuse_rom.py   70  78 tools/fuse_rom.py   76  84
+row tools/fuse_rom.py   71  79 tools/fuse_rom.py   76  84
 row source/mon_anim.c    2  31 source/mon_anim.c    1  30
 row source/mon_anim.h    2   9 source/mon_anim.h    1   8
 row source/rom_sprite.h  2 209 source/rom_sprite.h  1 208
