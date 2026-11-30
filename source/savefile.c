@@ -620,8 +620,10 @@ static SfStatus trade_extract_many(const char* path, const TradeLoc locs[], int 
   TradeGame g = trade_detect_game(work, slot, s_sb1);
   if (g == TG_UNKNOWN) return SF_ERR_LAYOUT;
   for (int i = 0; i < n; i++)
-    if (!trade_read_core(work, slot, g, &locs[i], cores[i], &tails[i], &sp[i]))
+    if (!trade_read_core(work, slot, g, &locs[i], cores[i], &tails[i], &sp[i])) {
+      log_line("trade multi: %s loc %d unreadable (empty/egg)", path, i);
       return SF_ERR_PARSE;   /* empty slot / egg / bad layout */
+    }
   *out_game = g;
   return SF_OK;
 }
