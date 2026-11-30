@@ -2996,7 +2996,7 @@ static bool fuse_tick(int phase, uint32_t done, uint32_t total, void* ctx) {
   bool redraw = (phase != t->phase) || done == total || done - t->last >= 65536u || done < t->last;
   t->phase = phase; t->total = total;
   key_poll();                                     /* between chunks only: B is read held, not as an edge */
-  if (!key_is_down(KEY_B)) t->b_off = false;
+  if (phase == FUSE_PH_FINISH || !key_is_down(KEY_B)) t->b_off = false;   /* the swap is done: no stop */
   else if (!t->b_off) {
     if (!fuse_ask_stop(t, done)) { t->stopped = true; return false; }
     t->b_off = true;                              /* "go on": ask again only after B was let go */
