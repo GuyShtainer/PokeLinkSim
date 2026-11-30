@@ -33,7 +33,8 @@ reference/pokeruby/
 pokelinksim_log.txt
 
 # Compiled host-test binary (tests/host_test.c is tracked; the binary is not)
-/tests/host_test
+/tests/host_*
+!/tests/host_*.c
 
 # Built ROM is NOT committed: it embeds locally-generated ripped sprites, so it ships
 # only as a GitHub Release asset — the same policy as the PokeDNA repo. Build it
@@ -81,7 +82,6 @@ __pycache__/
 
 # expected parse hex derived from save fixtures (one is a real save) - local only
 tests/fixtures/info_hex/
-/tests/host_tpick
 
 # Status folders, maps, hours log, the new handoff and its scripts (the /shift system, 2026-11-29):
 # full of Guy's words and internal notes, so local only, like docs/HANDOFF.md
