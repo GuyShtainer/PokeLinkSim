@@ -1759,7 +1759,7 @@ typedef struct {
   TradeLoc last[2];
   bool     have_last[2];
 } TfCtx;
-static TfCtx     EWRAM_BSS g_tf;
+static TfCtx     g_tf;               /* IWRAM .bss: the EWRAM budget is tighter than the IWRAM gap (L5b review M2) */
 static TradeList EWRAM_BSS g_tlist;
 
 /* Make side `side`'s save the one resident in g_save/g_sb1 (a 128 KB read only when another file
