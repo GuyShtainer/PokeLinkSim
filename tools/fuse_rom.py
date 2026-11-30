@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
+# adapted from PokeDNA tools/fuse_rom.py @ce6b63d4 (find_records verbatim L76-84)
 """fuse_rom.py: put your own Gen-3 game into a copy of PokeLinkSim.
 
     python3 -I tools/fuse_rom.py PokeLinkSim.gba GAME.gba -o OUT.gba
@@ -193,7 +194,10 @@ def fuse(app_path: str, rom_path: str, out_path: str | None, force: bool) -> int
             raise FuseError(E_IO, f"input not found: {p}")
     out = out_path or default_out(app_path)
     if same_file(out, app_path) or same_file(out, rom_path):
-        raise FuseError(E_NOT_RETAIL, f"The output {os.path.basename(out)} would overwrite an input; pass -o with another name.")
+        raise FuseError(E_IO, f"The output {os.path.basename(out)} would overwrite an input; pass -o with another name.")
+    partial = out[:-4] + ".partial.gba" if out.endswith(".gba") else out + ".partial.gba"
+    if same_file(partial, app_path) or same_file(partial, rom_path):
+        raise FuseError(E_IO, f"The temporary file {os.path.basename(partial)} would overwrite an input; pass -o with another name.")
     app, rec = load_app(app_path, force)
     app_len = len(app)
     rom = load_rom(rom_path)
@@ -205,34 +209,34 @@ def fuse(app_path: str, rom_path: str, out_path: str | None, force: bool) -> int
         raise FuseError(E_MAGIC, "The game file contains PokeLinkSim's record marker; it cannot be fused.")
     write_record(app, rec, rom_off, ROM_BYTES)
     image = bytes(app) + b"\xff" * (rom_off - app_len) + rom + b"\xff" * TAIL
-    write_verified(out, image, rec, rom_off, rom)
+    write_verified(out, partial, image, rec, rom_off, rom)
     report(out, image, rom_off)
     return OK
 
 
-def write_verified(out: str, image: bytes, rec: int, rom_off: int, rom: bytes) -> None:
-    partial = out[:-4] + ".partial.gba" if out.endswith(".gba") else out + ".partial.gba"
+def write_verified(out: str, partial: str, image: bytes, rec: int, rom_off: int, rom: bytes) -> None:
     try:
         with open(partial, "wb") as fh:
             fh.write(image[:4096])
             if os.environ.get("PLS_FUSE_TEST_FAIL_WRITE") == "1":
                 raise OSError("injected write failure")
             fh.write(image[4096:])
+        back = open(partial, "rb").read()
+        if os.environ.get("PLS_FUSE_TEST_CORRUPT") == "1":
+            back = back[:-1] + bytes([back[-1] ^ 1])
+        problems = []
+        if back != image:
+            problems.append("the written file differs from what was built")
+        if find_records(back) != [rec]:
+            problems.append("the record is not unique in the output")
+        if back[rom_off:rom_off + ROM_BYTES] != rom:
+            problems.append("the appended game does not match its source")
+        if problems:
+            raise FuseError(E_IO, "VERIFY FAILED: " + "; ".join(problems))
         os.replace(partial, out)
     finally:
         if os.path.exists(partial):
             os.unlink(partial)
-    back = open(out, "rb").read()
-    problems = []
-    if back != image:
-        problems.append("the written file differs from what was built")
-    if find_records(back) != [rec]:
-        problems.append("the record is not unique in the output")
-    if back[rom_off:rom_off + ROM_BYTES] != rom:
-        problems.append("the appended game does not match its source")
-    if problems:
-        os.unlink(out)
-        raise FuseError(E_IO, "VERIFY FAILED: " + "; ".join(problems))
 
 
 def report(out: str, image: bytes, rom_off: int) -> None:

@@ -85,11 +85,20 @@ if [ -n "$FIRST" ]; then
   # the default output name, and the refusal when it is the input
   mkdir -p "$S/d1" "$S/d2"; cp "$APP" "$S/d1/PokeLinkSim.gba"; cp "$APP" "$S/d2/app.gba"
   r=$(rc "${FR[@]}" "$S/d1/PokeLinkSim.gba" "$FIRST")
-  if [ "$r" = 2 ] && cmp -s "$S/d1/PokeLinkSim.gba" "$APP"; then pass default_out_is_input_refused; else fail default_out_is_input_refused "rc=$r or input changed"; fi
+  if [ "$r" = 1 ] && cmp -s "$S/d1/PokeLinkSim.gba" "$APP"; then pass default_out_is_input_refused; else fail default_out_is_input_refused "rc=$r or input changed"; fi
   r=$(rc "${FR[@]}" "$S/d1/PokeLinkSim.gba" "$FIRST" -o "$S/d1/PokeLinkSim.gba")
-  if [ "$r" = 2 ] && cmp -s "$S/d1/PokeLinkSim.gba" "$APP"; then pass explicit_out_is_input_refused; else fail explicit_out_is_input_refused "rc=$r or input changed"; fi
+  if [ "$r" = 1 ] && cmp -s "$S/d1/PokeLinkSim.gba" "$APP"; then pass explicit_out_is_input_refused; else fail explicit_out_is_input_refused "rc=$r or input changed"; fi
   r=$(rc "${FR[@]}" "$S/d2/app.gba" "$FIRST")
   if [ "$r" = 0 ] && cmp -s "$S/d2/PokeLinkSim.gba" "$CLEAN"; then pass default_out_is_PokeLinkSim_gba; else fail default_out_is_PokeLinkSim_gba "rc=$r or output differs"; fi
+  # m1: an input named *.partial.gba must not be eaten by the temp name of -o X.gba
+  mkdir -p "$S/pp"; cp "$APP" "$S/pp/p.partial.gba"; cp "$FIRST" "$S/pp/r.partial.gba"
+  r=$(rc "${FR[@]}" "$S/pp/p.partial.gba" "$FIRST" -o "$S/pp/p.gba")
+  r2=$(rc "${FR[@]}" "$APP" "$S/pp/r.partial.gba" -o "$S/pp/r.gba")
+  if [ "$r" = 1 ] && [ "$r2" = 1 ] && cmp -s "$S/pp/p.partial.gba" "$APP" && cmp -s "$S/pp/r.partial.gba" "$FIRST" && [ ! -e "$S/pp/p.gba" ]; then pass partial_name_input_refused; else fail partial_name_input_refused "rc=$r/$r2 or an input changed"; fi
+  # m4: a failed verify keeps the previous good output and leaves no partial
+  mkdir -p "$S/v"; cp "$CLEAN" "$S/v/o.gba"
+  r=$(PLS_FUSE_TEST_CORRUPT=1 rc "${FR[@]}" "$APP" "$FIRST" -o "$S/v/o.gba")
+  if [ "$r" != 0 ] && cmp -s "$S/v/o.gba" "$CLEAN" && [ "$(ls "$S/v")" = "o.gba" ]; then pass failed_verify_keeps_old_output; else fail failed_verify_keeps_old_output "rc=$r or old output lost/partial left"; fi
   # a failed write leaves no partial and no output
   mkdir -p "$S/w"
   r=$(PLS_FUSE_TEST_FAIL_WRITE=1 rc "${FR[@]}" "$APP" "$FIRST" -o "$S/w/o.gba")
