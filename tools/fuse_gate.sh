@@ -37,6 +37,9 @@ trap 'red' ERR
 step() { STEP="$1"; echo "=== $1"; }
 MINCASES=30
 FUSESD_CASES=152   # host_fusesd: the exact case total (n/n); a case lost to a silent return is RED
+FUSETEXT_CASES=139 # host_fuse_text: the exact case total
+FWRITE_MAIN=2      # grep -c f_write source/main.c on main (the fuse writes live in fuse_sd.c)
+EWRAM_FREE_STOCK=2720 # EWRAM free on the stock ELF, +-8 B (no new EWRAM)
 FUSESD_TIMEOUT=900 # seconds; a hang is RED
 # tmo SECS CMD...: run with coreutils timeout (kills the whole run on expiry; 124). N1: no bash
 # fallback, which killed only the wrapper and left a hung test binary running.
@@ -62,6 +65,17 @@ HF_N="$(sed -n 's|^CASES \([0-9]*\)/\([0-9]*\)$|\1 \2|p' "$SCR/hf.log")"
 set -- $HF_N
 [ "$1" = "$2" ] && [ "$1" -ge "$MINCASES" ] || { echo "host_fuse CASES $HF_N (need n/n, n >= $MINCASES)"; false; }
 HF_LINE="host_fuse CASES $1/$2 ROMS 5/5"
+
+step "host_fuse_text (every string limit)"
+"$FUSE_BIN_DIR/host_fuse_text" > "$SCR/ft.log"
+tail -1 "$SCR/ft.log"
+FT_N="$(sed -n 's|^CASES \([0-9]*\)/\([0-9]*\)$|\1 \2|p' "$SCR/ft.log")"
+set -- $FT_N
+[ "$1" = "$2" ] && [ "$1" -eq "$FUSETEXT_CASES" ] || { echo "host_fuse_text CASES $FT_N (need exactly $FUSETEXT_CASES/$FUSETEXT_CASES)"; false; }
+FT_LINE="host_fuse_text CASES $1/$2"
+
+step "f_write count in main.c unchanged (no new write site)"
+[ "$(grep -c f_write source/main.c)" = "$FWRITE_MAIN" ] || { echo "f_write count $(grep -c f_write source/main.c) != $FWRITE_MAIN"; false; }
 
 step "fuse_equiv"
 bash tests/fuse_equiv.sh > "$SCR/fe.log"
@@ -102,7 +116,11 @@ if git ls-files | grep -Ei '\.(gba|sav|vram|oam|pal)$|\.gba\.tmp$'; then echo "b
 
 # stack: worst chain + 2048 must fit the IWRAM gap, with the full fuse edge list
 EDGES=(--edge romart_read_cb=f_lseek --edge romart_read_cb=f_read --edge rom_read_at=romart_read_cb
-       --edge rom_read_at=fused_rom_read --edge fuse_sd_run=f_expand --edge fuse_sd_run=f_mount)
+       --edge rom_read_at=fused_rom_read --edge fuse_sd_run=f_expand --edge fuse_sd_run=f_mount
+       # F3b indirect edges (review m7): the engine's callbacks, and the picker's accept callbacks
+       --edge fuse_sd_run=app_bytes --edge fuse_sd_run=fuse_rom_rd --edge fuse_sd_run=fuse_reopen
+       --edge fuse_sd_run=fuse_tick --edge fuse_sd_is_app=app_bytes
+       --edge pick_gba=accept_app --edge pick_gba=art_rom_try)
 ewram_gate() { # ewram_gate ELF
   local sym eheap iheap sp
   sym="$(arm-none-eabi-nm "$1" | grep -E " (__eheap_start|__iheap_start|__sp_usr)$")"
@@ -112,6 +130,9 @@ ewram_gate() { # ewram_gate ELF
   local free=$(( 0x02040000 - 16#$eheap )) gap=$(( 16#$sp - 16#$iheap ))
   echo "$1: EWRAM free $free B  IWRAM gap $gap B"
   [ "$free" -ge 1024 ] || { echo "EWRAM free $free < 1024"; return 1; }
+  case "$1" in PokeLinkSim-artless.elf)
+    [ "$free" -ge $((EWRAM_FREE_STOCK - 8)) ] && [ "$free" -le $((EWRAM_FREE_STOCK + 8)) ] \
+      || { echo "EWRAM free $free not within 8 B of $EWRAM_FREE_STOCK"; return 1; } ;; esac
 }
 stack() { # stack ELF BUILD_DIR MAKE_TARGET
   step "stack build $3"; make "$3" STACKINFO=1 2>&1 | tail -1
@@ -171,8 +192,23 @@ grep -qx 'CASES 2/2' "$SCR/smoke.log"
 grep -qx 'GAMES 5/5' "$SCR/e1.log"
 E1_LINE="E1 same picture $(grep -x 'GAMES 5/5' "$SCR/e1.log")"
 # ---- end F2 block ----------------------------------------------------------------------------------------
+
+# ---- F3b on-cart fuse (E2 byte identity, E2b locate, E3 faults, E4 refusals; plan section 7) --------------
+step "F3b E2/E2b/E3/E4 (on-cart fuse in mGBA)"
+make vsd 2>&1 | tail -1
+"$PY" tools/fuse_e2.py --out "$SCR/e2" | tee "$SCR/e2.log"
+grep -qx 'E2 GAMES 2/2' "$SCR/e2.log"
+grep -qx 'E2b CASES 2/2' "$SCR/e2.log"
+grep -qx 'E3 CASES 5/5' "$SCR/e2.log"
+grep -qx 'E4 CASES 6/6' "$SCR/e2.log"
+grep -q '^PLANTED-RED E2: .*: ok$' "$SCR/e2.log"
+grep -q '^PLANTED-RED E3: .*: ok$' "$SCR/e2.log"
+E2_LINES="$(grep -E '^(E2 GAMES|E2b CASES|E3 CASES|E4 CASES|PLANTED-RED)' "$SCR/e2.log")"
+# ---- end F3b block ----------------------------------------------------------------------------------------
 STEP="done"
 echo "$E1_LINE"
+echo "$E2_LINES"
+echo "$FT_LINE"
 echo "$HF_LINE"
 echo "$FE_LINE"
 echo "$FS_LINE"
