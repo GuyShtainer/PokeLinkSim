@@ -78,9 +78,6 @@ export PATH := $(DEVKITARM)/bin:$(PATH)
 # === PROJECT DETAILS =================================================
 
 export PROJ := PokeLinkSim
-# ?= : the sub-make runs in build/ and must keep the top-level value it inherits
-TOPDIR ?= $(CURDIR)
-export TOPDIR
 TITLE       := PokeLinkSim
 
 LIBS        := -ltonc
@@ -155,6 +152,9 @@ endif
 # === BUILD PROC ======================================================
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))
+
+# := overrides an inherited TOPDIR; the sub-make never enters this branch and inherits this value
+export TOPDIR := $(CURDIR)
 
 export OUTPUT := $(CURDIR)/$(TARGET)
 export VPATH  := \

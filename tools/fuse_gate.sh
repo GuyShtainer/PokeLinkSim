@@ -27,7 +27,7 @@ export PLS_ROM_DIR=/Users/guyshtainer/VSCodeProjects/gba-toolkit/roms
 export PLS_FIXTURES=/Users/guyshtainer/VSCodeProjects/gba-toolkit/projects/PokeLinkSim/tests/fixtures
 export VSD_MGBA_VENDOR=/Users/guyshtainer/VSCodeProjects/gba-toolkit/projects/rec2mp4/vendor
 export PLS_FUSE_REQUIRE=1
-PY=/usr/local/bin/python3
+PY="$(command -v python3)"
 SCR="$(mktemp -d "${TMPDIR:-/tmp}/fuse-gate-$LANE.XXXXXX")"
 trap 'rm -rf "${SCR:?}"' EXIT
 export FUSE_SCRATCH="$SCR" FUSE_BIN_DIR="$SCR/bin"
