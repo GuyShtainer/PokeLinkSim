@@ -77,6 +77,17 @@ if [ -n "$FIRST" ]; then
   parity refuse_fused_input_without_force 3 "$CLEAN" "$FIRST"
   mut grow "$APP" "$S/big.gba"; "${ST[@]}" "$S/big.gba";                parity refuse_over_limit 4 "$S/big.gba" "$FIRST"
   rm -f "$S"/{trunc,retitle,ver,magic,unst,big}.gba "$S"/pat_*.gba
+  # F3c (9b-6d): one flipped byte outside the header -> its own exit code (9), OUT untouched.
+  # Script only: the C host has no table; the cart's check is the pre-pass (rom_known_match).
+  cp "$FIRST" "$S/flip.gba"; printf '\x5A' | dd of="$S/flip.gba" bs=1 seek=4194304 conv=notrunc 2>/dev/null
+  cmp -s "$FIRST" "$S/flip.gba" && fail refuse_not_exact_dump "scratch copy was not changed"
+  mkdir -p "$S/ne"; printf 'keep' > "$S/ne/out.gba"
+  r=$(rc "${FR[@]}" "$APP" "$S/flip.gba" -o "$S/ne/out.gba")
+  msg=$("${FR[@]}" "$APP" "$S/flip.gba" -o "$S/ne/out.gba" 2>&1 >/dev/null || true)
+  if [ "$r" = 9 ] && [ "$(cat "$S/ne/out.gba")" = keep ] && [ "$(ls "$S/ne")" = "out.gba" ] \
+     && grep -q 'Not an exact dump' <<<"$msg" && grep -q '^Use an unmodified dump of your own cartridge\.$' <<<"$msg"
+  then pass refuse_not_exact_dump; else fail refuse_not_exact_dump "rc=$r or OUT/message wrong"; fi
+  rm -rf "$S/flip.gba" "$S/ne"
 
   # --force on a fused input equals a clean fuse
   "${FR[@]}" --force "$CLEAN" "$FIRST" -o "$S/forced.gba" >/dev/null 2>&1 && cmp -s "$S/forced.gba" "$CLEAN" \
