@@ -227,11 +227,11 @@ static void card_info(const PkMon* p) {
   ui_text(x, y, C_KEY, "Name"); { char nm[24]; ui_truncate(nm, p->nickname[0] ? p->nickname : "-", 11); ui_text(x + 44, y, C_VAL, nm); } y += 9;
   ui_text(x, y, C_KEY, "OT"); ui_text(x + 44, y, C_VAL, p->otName); y += 9;
   siprintf(b, "TID %05u", (unsigned)(p->otId & 0xFFFF)); ui_text(x, y, UI_DIM, b); y += 9;
-  ui_text(x, y, C_KEY, "Type"); type_chips(x + 44, y - 1, 44, 4, p); y += 12;
+  ui_text(x, y, C_KEY, "Type"); type_chips(x + 52, y - 1, 40, 4, p); y += 12;
   uint16_t ab = pk_species_ability(p->species, p->abilityNum);
-  ui_text(x, y, C_KEY, "Ability"); ui_text(x + 44, y, C_VAL, pk_ability_name(ab)); y += 9;
+  ui_text(x, y, C_KEY, "Ability"); ui_ptext_fit(x + 58, y, INFO_W - 58, C_VAL, pk_ability_name(ab)); y += 9;
   if (!p->isEgg) { y = text_wrap(x + 2, y, 17, UI_DIM, pk_ability_desc(ab)); y += 1; }
-  ui_text(x, y, C_KEY, "Nature"); ui_text(x + 44, y, C_HOT, pk_nature_name(p->nature)); y += 9;
+  ui_text(x, y, C_KEY, "Nature"); ui_text(x + 58, y, C_HOT, pk_nature_name(p->nature)); y += 9;
   ui_text(x, y, C_KEY, "Shiny"); ui_text(x + 44, y, p->isShiny ? UI_OK : C_VAL, p->isShiny ? "Yes" : "No"); y += 10;
   if (y > 142) y = 142;                  /* clamp the position, never skip the row (footer at 152) */
   /* Met level 0 is how Gen 3 records "came out of an egg" (retail prints a hatch sentence). */
@@ -334,7 +334,7 @@ static void card_condition(const PkMon* p) {
     y += 13;
   }
   y += 2;
-  ui_text(x, y, UI_DIM, "Sheen = Pokeblocks fed");
+  ui_ptext(x, y, UI_DIM, "Sheen = Pokeblocks fed");
 }
 
 /* CONTEST RIBBON card: the highest rank WON per category (not the condition stats). */
