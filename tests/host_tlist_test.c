@@ -35,6 +35,25 @@ static void test_add_full_dup(void) {
   tl_init(&l); CHECK(tl_valid(&l) == TL_EMPTY);
 }
 
+/* L1-5: tl_valid is the guard ahead of the save write; it must see a dup written past tl_add. */
+static void test_valid_dup(void) {
+  TradeList l; tl_init(&l);
+  { TlPair p = pair(bloc(0, 0), bloc(0, 1)); tl_add(&l, &p); }
+  { TlPair p = pair(bloc(0, 2), bloc(0, 3)); tl_add(&l, &p); }
+  CHECK(tl_valid(&l) == TL_OK);
+  l.p[1].loc[0] = l.p[0].loc[0];                       /* side-0 duplicate */
+  CHECK(tl_valid(&l) == TL_DUP);
+  l.p[1].loc[0] = bloc(0, 2);
+  l.p[1].loc[1] = l.p[0].loc[1];                       /* side-1 duplicate */
+  CHECK(tl_valid(&l) == TL_DUP);
+  l.p[1].loc[1] = bloc(0, 3);
+  l.p[0].loc[0] = ploc(1); l.p[1].loc[0] = ploc(1);
+  l.p[1].loc[0].box = 9; l.p[1].loc[0].bslot = 17;     /* party loc, junk box bytes */
+  CHECK(tl_valid(&l) == TL_DUP);
+  l.p[1].loc[0] = ploc(2);
+  CHECK(tl_valid(&l) == TL_OK);
+}
+
 static void test_set_remove(void) {
   TradeList l; tl_init(&l);
   for (int i = 0; i < 4; i++) { TlPair p = pair(bloc(0, i), bloc(1, i)); p.sp[0] = (uint16_t)(100 + i); tl_add(&l, &p); }
@@ -123,7 +142,7 @@ static void test_game_label(void) {
 }
 
 int main(void) {
-  test_add_full_dup(); test_set_remove(); test_labels(); test_evo(); test_game_label();
+  test_add_full_dup(); test_valid_dup(); test_set_remove(); test_labels(); test_evo(); test_game_label();
   printf("host_tlist: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }
