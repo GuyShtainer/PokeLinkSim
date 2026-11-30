@@ -2273,7 +2273,7 @@ static void s5_render(const TradeResult tr[], int n, int sel) {
 }
 
 static bool s5_cancel_ask(void) {
-  ui_panel(36, 46, 168, 48, UI_PANEL, UI_WARN);
+  ui_panel(32, 46, 176, 48, UI_PANEL, UI_WARN);
   ui_text(46, 54, UI_WARN, "Cancel trade?");
   ui_text(46, 68, UI_TEXT, "Nothing was written.");
   ui_text(46, 80, UI_DIM, "A yes / B no");
@@ -2440,7 +2440,7 @@ static void run_trade_flow(void) {
     trade_result_ok(s_tr, n, baks);
   } else {
     result_screen("TRADE FAILED", UI_WARN, trade_status_text(st),
-                  baks ? "Backups kept." : (config_get_make_backups() ? "No changes written." : "Backups are off."));
+                  baks >= 2 ? "Backups kept." : baks == 1 ? "1 of 2 .bak made; see log" : (config_get_make_backups() ? "No changes written." : "Backups are off."));
   }
 }
 

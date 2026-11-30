@@ -137,7 +137,7 @@ if grep -q '^static bool tf_ensure_side(' source/main.c; then
   # 6 = the definition + 5 callers at 8ce5dee; 4 = the declaration + clears in load_path, trade_core_call, run_trade_flow.
   n_lp="$(grep -c 'load_path(' source/main.c)"
   [ "$n_lp" -eq 6 ] || { echo "load_path( count is $n_lp, expected 6 (re-derive after a reviewed lane)"; false; }
-  n_gl="$(grep -c 'g_loaded_side = -1;' source/main.c)"
+  n_gl="$(grep -cE '^(static int |[[:space:]]+)g_loaded_side = -1;' source/main.c)"
   [ "$n_gl" -eq 4 ] || { echo "'g_loaded_side = -1;' count is $n_gl, expected 4"; false; }
 else echo "skip: tf_ensure_side not in main.c yet"; fi
 
