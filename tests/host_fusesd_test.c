@@ -275,6 +275,13 @@ static bool h_readfail(int ph, uint32_t done, uint32_t total, int n) {
   return true;
 }
 
+static long g_swap_n;
+static bool h_swapfail(int ph, uint32_t done, uint32_t total, int n) {
+  (void)n;
+  if (ph == FUSE_PH_CHECK && done == total) rd_fail_at = g_swap_n;
+  return true;
+}
+
 /* ---- reopen hooks ------------------------------------------------------------------------------ */
 
 static bool rh_fail(void) { return false; }
@@ -476,8 +483,40 @@ static void t_swallowed(int k) {
   before = file_crc(OUT, &len);
   g_th = h_lie_after_check; st = run(&r); clear_hooks();
   remount();
-  check("unlink_swallowed_old_intact", st == FU_IO && exists(TMP) && exists(OUT) && file_crc(OUT, &l2) == before && l2 == len,
+  check("unlink_swallowed_old_intact", st == FU_SWAP && exists(TMP) && exists(OUT) && file_crc(OUT, &l2) == before && l2 == len,
         "an entry vanished or the old output changed");
+}
+
+/* M1: an honest write error from step 6 on keeps the verified tmp (or the new out), never both gone. */
+static void t_swap_fail(int k) {
+  FuseResult r; FuStatus st; DWORD start; long n; int with_old, bad = 0, nswap = 0, nok = 0;
+  char why[120] = "";
+  for (with_old = 0; with_old < 2; with_old++) {
+    for (n = 0; n < 24; n++) {
+      bool good = true;
+      if (!mk_card(k)) return;
+      if (with_old && run(&r) != FU_OK) { report("swap_fail_setup", k, "setup run"); return; }
+      start = free_scan();
+      g_swap_n = n; g_th = h_swapfail; st = run(&r); clear_hooks();
+      remount();
+      if (st == FU_SWAP) { nswap++; good = file_is_image(TMP) && r.fail_at == 0u; }
+      else if (st == FU_OK) { nok++; good = file_is_image(OUT) && !exists(TMP); }
+      else good = false;                                   /* FU_IO etc. is the old bug */
+      if (good) {                                          /* the rerun finishes the job */
+        st = run(&r);
+        good = st == FU_OK && file_is_image(OUT) && !exists(TMP);
+      }
+      if (!good && !bad) snprintf(why, sizeof why, "old=%d n=%ld st=%d tmp=%d out=%d", with_old, n, (int)st, exists(TMP), exists(OUT));
+      if (!good) bad++;
+      (void)start;
+    }
+  }
+  check("swap_fail_keeps_tmp", bad == 0 && nswap > 0, why[0] ? why : "no FU_SWAP outcome was produced");
+  check("swap_text_honest", strlen(FUSE_SWAP_LINE1) <= 25 && strlen(FUSE_SWAP_LINE2) <= 25 &&
+        strlen(FUSE_SWAP_LINE3) <= 25 && strlen(FUSE_SWAP_LINE4) <= 25 &&
+        !strstr(FUSE_SWAP_LINE1 FUSE_SWAP_LINE2 FUSE_SWAP_LINE3 FUSE_SWAP_LINE4, "changed") &&
+        strstr(FUSE_SWAP_LINE2, "fuse.tmp") != NULL, "FU_SWAP text claims nothing changed or hides the tmp name");
+  (void)nok;
 }
 
 static void t_reopen_family(int k) {
@@ -693,7 +732,7 @@ int main(void) {
   for (k = 0; k < 2; k++) {
     clear_hooks();
     t_happy(k); t_io_fail(k); t_lie(k); t_balance(k); t_full(k); t_frag(k); t_cancel(k);
-    t_magic(k); t_swallowed(k); t_reopen_family(k); t_shared(k); t_scratch_rom(k); t_pat(k);
+    t_magic(k); t_swallowed(k); t_swap_fail(k); t_reopen_family(k); t_shared(k); t_scratch_rom(k); t_pat(k);
     t_hints(k); t_outguard(k); t_free(k);
   }
   printf("CASES %d/%d\n", g_pass, g_total);

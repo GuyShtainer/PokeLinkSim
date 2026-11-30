@@ -322,10 +322,13 @@ static void drop_tmp(Ctx* c) {
 
 static FuStatus stage_swap(Ctx* c) {
   FRESULT fr = f_close(c->fp);
-  if (fr != FR_OK) return FU_IO;
+  if (fr != FR_OK) return FU_IO;                  /* nothing replaced yet; step 1 frees tmp next run */
+  /* From here the verified tmp is the only good copy: it is never deleted again (M1). A failed
+   * unlink can leave a dirty directory window that a later f_unlink(tmp) would flush, taking
+   * both entries with it. */
   fr = f_unlink(c->j->out);                       /* derived data: no .bak */
-  if (fr != FR_OK && !missing(fr)) { drop_tmp(c); return FU_IO; }
-  return f_rename(c->j->tmp, c->j->out) == FR_OK ? FU_OK : FU_IO;
+  if (fr != FR_OK && !missing(fr)) return FU_SWAP;
+  return f_rename(c->j->tmp, c->j->out) == FR_OK ? FU_OK : FU_SWAP;
 }
 
 /* ---- step 7: confirm past the directory cache -------------------------------------------------- */

@@ -42,8 +42,16 @@ typedef struct {
 
 typedef enum {
   FU_OK, FU_CANCELLED, FU_NO_SPACE, FU_FRAGMENTED, FU_IO, FU_VERIFY, FU_UNVERIFIED,
-  FU_SHARED_CHAIN, FU_MAGIC_IN_ROM, FU_PLAN, FU_OUT_KEEP, FU_NOT_FOUND
+  FU_SHARED_CHAIN, FU_MAGIC_IN_ROM, FU_PLAN, FU_OUT_KEEP, FU_NOT_FOUND,
+  FU_SWAP      /* step 6 failed after the check: the verified image is kept as tmp (M1) */
 } FuStatus;
+
+/* Screen 3 text for FU_SWAP, each line <= 25 chars. It must NOT say nothing was changed: the old
+ * output may be gone, and the new file is kept under the tmp name. */
+#define FUSE_SWAP_LINE1 "Replace did not finish."
+#define FUSE_SWAP_LINE2 "New copy kept as fuse.tmp"
+#define FUSE_SWAP_LINE3 "Old file may be gone."
+#define FUSE_SWAP_LINE4 "Fuse again to rebuild."
 
 enum { UV_NONE, UV_REOPEN, UV_TMP_LEFT, UV_SIZE, UV_SAMPLE };
 
