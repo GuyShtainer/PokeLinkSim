@@ -56,11 +56,16 @@ row source/rom_wallpaper.c  2 335 source/rom_wallpaper.c  1 334 '#include "(map_
 # rom_hand.c: hand_gate.h include + the #if gate (L3-L11) and its #endif (L143) removed.
 row source/rom_hand.c       2   3 source/rom_hand.c        1   2
 row source/rom_hand.c       4 133 source/rom_hand.c       12 141
-# rom_lz77.c = map_render.c L13-44, L45-144, L202-205, L236-238 (L11 rd16 is unused here, omitted).
+# rom_lz77.c = map_render.c L13-44, L45-144, L202-205, L207-234, L236-238 (L11 rd16 is unused here, omitted).
 row source/rom_lz77.c       5  36 source/map_render.c     13  44
 row source/rom_lz77.c      38 137 source/map_render.c     45 144
 row source/rom_lz77.c     139 142 source/map_render.c    202 205
-row source/rom_lz77.c     144 146 source/map_render.c    236 238
+row source/rom_lz77.c     144 151 source/map_render.c    207 214
+row source/rom_lz77.c     153 171 source/map_render.c    216 234
+row source/rom_lz77.c     173 175 source/map_render.c    236 238
+# rom_lz77.h: the mr_lz77_x / mr_hash_span prototypes (map_render.h L98-106, L108-114).
+row source/rom_lz77.h      26  34 source/map_render.h     98 106
+row source/rom_lz77.h      36  42 source/map_render.h    108 114
 
 # --- L3 pc-picker: the proportional 5x7 face + text group (ui.c), all verbatim ---
 row source/ui_font.c   2 118 source/ui_font.c  1 117
@@ -75,11 +80,11 @@ row source/box_oam.c  112 150 source/art_fallbacks.c 270 308 '(arrow_cursor_pal|
 
 eof source/rom_map.c 562; eof source/rom_map.h 348; eof source/rom_mon.c 329; eof source/rom_mon.h 174
 eof source/rom_wallpaper.c 335; eof source/rom_wallpaper.h 211; eof source/rom_hand.c 133; eof source/rom_hand.h 138
-eof source/rom_lz77.c 146
+eof source/rom_lz77.c 175
 eof source/ui_font.c 118; eof source/ui_font.h 63; eof source/ui_ascii.c 39; eof source/ui_ascii.h 42
 gap source/rom_map.c 1; gap source/rom_map.h 1; gap source/rom_mon.c 1; gap source/rom_mon.h 1
 gap source/rom_wallpaper.c 1; gap source/rom_wallpaper.h 1; gap source/rom_hand.c 1; gap source/rom_hand.h 1
-gap source/rom_lz77.c 1 2 3 4 37 138 143
+gap source/rom_lz77.c 1 2 3 4 37 138 143 152 172
 gap source/ui_font.c 1; gap source/ui_font.h 1; gap source/ui_ascii.c 1; gap source/ui_ascii.h 1
 gap source/ui.c 298 302 303 377 378
 

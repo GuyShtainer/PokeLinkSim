@@ -1,4 +1,4 @@
-/* ported verbatim from PokeDNA source/map_render.c L13-44, L45-144, L202-205, L236-238 @ce6b63d4; removed: rd16 (L11, unused here), mr_lz77_range/mr_lz77_x/mr_hash_span and the rest of map_render.c, the dangling mr_lz77_range comment (L146-151); renamed: none */
+/* ported verbatim from PokeDNA source/map_render.c L13-44, L45-144, L202-205, L207-234, L236-238 @ce6b63d4; removed: rd16 (L11, unused here), mr_lz77_range and the rest of map_render.c, the dangling mr_lz77_range comment (L146-151); renamed: none */
 #include <string.h>
 #include "rom_lz77.h"
 
@@ -139,6 +139,35 @@ static uint32_t lz77_run(const RomCtx* rom, uint32_t addr, uint8_t* dst, uint32_
 uint32_t mr_lz77_w(const RomCtx* rom, uint32_t addr, uint8_t* dst, uint32_t dst_cap,
                    uint8_t* win, uint32_t win_bytes) {
   return lz77_run(rom, addr, dst, dst_cap, win, win_bytes, 0, 0);
+}
+
+uint32_t mr_lz77_x(const RomCtx* rom, uint32_t addr, uint8_t* dst, uint32_t dst_cap,
+                   uint8_t* win, uint32_t win_bytes, uint32_t* consumed, uint32_t* in_hash) {
+  uint32_t c = 0, hv = 0;
+  uint32_t n = lz77_run(rom, addr, dst, dst_cap, win, win_bytes, &c, &hv);
+  if (consumed) *consumed = n ? c : 0;
+  if (in_hash)  *in_hash  = n ? hv : 0;
+  return n;
+}
+
+bool mr_hash_span(const RomCtx* rom, uint32_t addr, uint32_t len,
+                  uint8_t* win, uint32_t win_bytes, uint32_t* out_hash) {
+  if (!rom || !len) return false;
+  if (win_bytes && !win) return false;
+
+  uint8_t stack_buf[64];
+  uint8_t* buf = win_bytes ? win : stack_buf;
+  uint32_t buf_cap = win_bytes ? win_bytes : (uint32_t)sizeof stack_buf;
+  uint32_t hash = MR_FNV_OFFSET;
+  uint32_t src = addr, remaining = len;
+  while (remaining) {
+    uint32_t chunk = (remaining < buf_cap) ? remaining : buf_cap;
+    if (!rom_read_at(rom, src, buf, chunk)) return false;
+    for (uint32_t i = 0; i < chunk; i++) { hash ^= buf[i]; hash *= MR_FNV_PRIME; }
+    src += chunk; remaining -= chunk;
+  }
+  if (out_hash) *out_hash = hash;
+  return true;
 }
 
 uint32_t mr_lz77(const RomCtx* rom, uint32_t addr, uint8_t* dst, uint32_t dst_cap) {
