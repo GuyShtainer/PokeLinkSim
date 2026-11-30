@@ -36,6 +36,20 @@ red() { echo "GATE RED $LANE: $STEP"; exit 1; }
 trap 'red' ERR
 step() { STEP="$1"; echo "=== $1"; }
 MINCASES=30
+FUSESD_CASES=152   # host_fusesd: the exact case total (n/n); a case lost to a silent return is RED
+FUSESD_TIMEOUT=900 # seconds; a hang is RED
+# tmo SECS CMD...: run with a timeout (timeout/gtimeout if present, else a bash watchdog); 124 on expiry
+tmo() {
+  local secs="$1" t; shift
+  t="$(command -v timeout || command -v gtimeout || true)"
+  if [ -n "$t" ]; then "$t" "$secs" "$@"; return; fi
+  "$@" & local pid=$!
+  ( sleep "$secs"; kill -9 "$pid" 2>/dev/null ) & local wd=$!
+  local rc=0; wait "$pid" || rc=$?
+  kill "$wd" 2>/dev/null || true
+  [ "$rc" -eq 137 ] && rc=124
+  return "$rc"
+}
 
 step "tui_gate (existing gate, no --stack)"
 bash tools/tui_gate.sh "$LANE"
@@ -120,18 +134,18 @@ if [ "$STACK" = 1 ]; then
   stack PokeLinkSim-Turbo.elf build_turbo turbo-rebuild
 fi
 step "build_fusesd_host + host_fusesd (fuse_sd engine, FAT32 + exFAT)"
-sh tools/build_fusesd_host.sh > "$SCR/fs.log"
+tmo "$FUSESD_TIMEOUT" sh tools/build_fusesd_host.sh > "$SCR/fs.log"
 tail -2 "$SCR/fs.log"
 FS_N="$(sed -n 's|^CASES \([0-9]*\)/\([0-9]*\)$|\1 \2|p' "$SCR/fs.log")"
 set -- $FS_N
-[ "$1" = "$2" ] && [ "$1" -ge 52 ] || { echo "host_fusesd CASES $FS_N (need n/n, n >= 52)"; false; }
+[ "$1" = "$2" ] && [ "$1" -eq "$FUSESD_CASES" ] || { echo "host_fusesd CASES $FS_N (need exactly $FUSESD_CASES/$FUSESD_CASES)"; false; }
 FS_LINE="host_fusesd CASES $1/$2"
 ! grep -q ' FAIL' "$SCR/fs.log"
 
 # Planted-red builds: each mutant must exit non-zero AND fail its named case.
 planted() {
   step "planted red $1 (must fail $2)"
-  if FUSESD_DEFS="-DFUSE_TEST_SKIP_$1" FUSESD_SUFFIX="_$1" sh tools/build_fusesd_host.sh > "$SCR/pr-$1.log" 2>&1; then
+  if FUSESD_DEFS="-DFUSE_TEST_SKIP_$1" FUSESD_SUFFIX="_$1" tmo "$FUSESD_TIMEOUT" sh tools/build_fusesd_host.sh > "$SCR/pr-$1.log" 2>&1; then
     echo "planted-red $1 stayed GREEN"; false
   fi
   grep -q "^CASE $2 FAIL" "$SCR/pr-$1.log" || { echo "planted-red $1 did not fail $2"; false; }

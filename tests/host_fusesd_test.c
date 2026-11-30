@@ -112,9 +112,10 @@ static bool mk_card(int k) {
   MKFS_PARM opt = { (BYTE)((k == 0 ? FM_FAT32 : FM_EXFAT) | FM_SFD), 2, 0, 0, 0 };
   g_kind = k;
   rd_init(SECTORS);
-  if (f_mkfs("", &opt, g_work, sizeof g_work) != FR_OK) return false;
-  if (f_mount(&g_fs, "", 1) != FR_OK) return false;
-  return f_mkdir(APP_DIR) == FR_OK && f_mkdir("/gba") == FR_OK;
+  if (f_mkfs("", &opt, g_work, sizeof g_work) == FR_OK && f_mount(&g_fs, "", 1) == FR_OK &&
+      f_mkdir(APP_DIR) == FR_OK && f_mkdir("/gba") == FR_OK) return true;
+  report("mk_card_setup", k, "mkfs/mount/mkdir failed");   /* a failed setup is a FAIL, never a silent return */
+  return false;
 }
 
 static bool remount(void) {
@@ -580,13 +581,13 @@ static void t_stale_chain(int k) {
   static uint8_t sav[65536];
   FuseResult r; FuStatus st; FIL f; DWORD tcl, scl, mid, e; uint32_t len, i, want_crc; DWORD before;
   unsigned char* sec;
-  if (k != 0) return;
+  if (k != 0) { report("stale_chain_setup", k, "setup failed"); return; }
   for (i = 0; i < sizeof sav; i++) sav[i] = (uint8_t)(i * 13u + 1u);
   want_crc = crc32_update(0, sav, sizeof sav);
   if (!mk_card(k) || !put_file("/saves.sav", sav, sizeof sav) || !big_file(TMP, g_plan.total, 0)) { report("stale_chain_setup", k, "setup"); return; }
-  if (f_open(&f, "/saves.sav", FA_READ) != FR_OK) return;
+  if (f_open(&f, "/saves.sav", FA_READ) != FR_OK) { report("stale_chain_setup", k, "setup failed"); return; }
   scl = f.obj.sclust; (void)f_close(&f);
-  if (f_open(&f, TMP, FA_READ) != FR_OK) return;
+  if (f_open(&f, TMP, FA_READ) != FR_OK) { report("stale_chain_setup", k, "setup failed"); return; }
   tcl = f.obj.sclust; (void)f_close(&f);
   mid = tcl + 1000u;
   sec = rd_sector(g_fs.fatbase + (mid * 4u) / 512u);
@@ -636,7 +637,7 @@ static void on_alarm(int sig) {
 }
 static void t_stale_cycle(int k) {
   FuseResult r; FuStatus st; FIL f; DWORD tcl, mid; unsigned char* sec; uint32_t i;
-  if (k != 0) return;
+  if (k != 0) { report("stale_cycle_setup", k, "setup failed"); return; }
   if (!mk_card(k) || !big_file(TMP, g_plan.total, 0)) { report("stale_cycle_setup", k, "setup"); return; }
   if (f_open(&f, TMP, FA_READ) != FR_OK) { report("stale_cycle_setup", k, "open tmp"); return; }
   tcl = f.obj.sclust; (void)f_close(&f);
@@ -717,7 +718,7 @@ static void t_job_guards(int k) {
   j = mk_job(); j.pat = NULL;
   st = run_job(&j, &r);
   check("pat_null_not_cleared", st == FU_OK && !r.pat_cleared && file_is_image(OUT), "a NULL pat path must not report cleared");
-  if (!mk_card(k) || !put_file(APP_PATH, g_app, APP_LEN)) return;
+  if (!mk_card(k) || !put_file(APP_PATH, g_app, APP_LEN)) { report("job_guards_setup", k, "setup failed"); return; }
   w = rd_writes;
   for (i = 0; i < 6; i++) {
     j = mk_job();
@@ -819,18 +820,18 @@ static bool mk_pat(bool with_dir) {
 
 static void t_pat(int k) {
   FuseResult r; FuStatus st;
-  if (!mk_card(k) || !mk_pat(true)) return;
+  if (!mk_card(k) || !mk_pat(true)) { report("pat_setup", k, "setup failed"); return; }
   st = run(&r);
   check("pat_cleared", st == FU_OK && r.pat_cleared && !exists(PAT), "the add-on cache entry must be gone after FU_OK");
   check("pat_others_untouched", exists("/PATCH/PokeLinkSim-artless.pat") && exists("/PATCH/other.pat"), "another .pat was touched");
   if (!mk_card(k)) return;
   st = run(&r);
   check("pat_no_dir", st == FU_OK && r.pat_cleared, "no /PATCH folder is still cleared");
-  if (!mk_card(k) || !mk_pat(true)) return;
+  if (!mk_card(k) || !mk_pat(true)) { report("pat_setup", k, "setup failed"); return; }
   g_th = h_lie2; st = run(&r); clear_hooks(); remount();
   check("pat_kept_on_verify_fail", st == FU_VERIFY && exists(PAT) && !r.pat_cleared, "a failed run must leave /PATCH alone");
   if (!mk_card(k)) return;
-  if (!mk_pat(true)) return;
+  if (!mk_pat(true)) { report("pat_setup", k, "setup failed"); return; }
   g_th = h_lie_after_check; st = run(&r); clear_hooks(); remount();
   check("pat_kept_on_unverified", st == FU_UNVERIFIED && exists(PAT) && !r.pat_cleared, "an unverified run must leave /PATCH alone");
 }
@@ -959,7 +960,7 @@ static void t_free(int k) {
   uint32_t kib = 0;
   if (!mk_card(k)) return;
   check("free_ok", fuse_sd_free(&g_fs, g_plan.total, &kib) == FU_OK && kib > 30u * 1024u, "a fresh 64 MiB card holds the image");
-  if (!fill_card_to(8u * 1024u * 1024u)) return;
+  if (!fill_card_to(8u * 1024u * 1024u)) { report("free_setup", k, "setup failed"); return; }
   check("free_short", fuse_sd_free(&g_fs, g_plan.total, &kib) == FU_NO_SPACE && kib >= 7u * 1024u && kib <= 9u * 1024u, "8 MiB free is short");
 }
 
