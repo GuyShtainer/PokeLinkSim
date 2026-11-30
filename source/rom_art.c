@@ -39,9 +39,9 @@ static uint8_t   s_palid[RA_ROWS];
 static uint16_t  s_pals[ROM_MON_PALS][16];
 static uint16_t  s_wp_map[ROM_WP_MAP_ENTRIES];                 /* verified tilemap, 720 B */
 static uint16_t  s_wp_tile[64] __attribute__((aligned(4)));    /* one expanded 8x8 tile    */
-/* The icon read buffer lives in EWRAM (.sbss): it is only copied out (to VRAM / the draw), and keeping
+/* The icon read buffer (both frames: 2 x 512 B) lives in EWRAM (.sbss): it is only copied out (to VRAM / the draw), and keeping
  * it out of IWRAM holds the new-IWRAM budget with FIL.cltbl added. */
-static uint8_t   s_stage[ROM_MON_ICON_BYTES] __attribute__((aligned(4), section(".sbss")));
+static uint8_t   s_stage[2 * ROM_MON_ICON_BYTES] __attribute__((aligned(4), section(".sbss")));
 static RaStatus  s_status = RA_NONE;
 static char      s_label[16] = "none";
 
@@ -139,8 +139,18 @@ bool romart_open(const char* path) {
 
 uint8_t* romart_stage(void) {
   assert(((uintptr_t)s_stage & 3u) == 0);               /* word-aligned for the DMA read path */
-  assert(sizeof s_stage == ROM_MON_ICON_BYTES);
+  assert(sizeof s_stage == 2 * ROM_MON_ICON_BYTES);
   return s_stage;
+}
+uint8_t* romart_stage1(void) {
+  assert(((uintptr_t)s_stage & 3u) == 0);
+  assert(sizeof s_stage == 2 * ROM_MON_ICON_BYTES);
+  return s_stage + ROM_MON_ICON_BYTES;
+}
+const RomCtx* romart_ctx(void) {
+  assert(s_status >= RA_NONE && s_status <= RA_UNSUPPORTED);
+  assert(s_status != RA_OK || s_fil_open);
+  return (s_status == RA_OK) ? &s_rc : 0;
 }
 
 uint32_t romart_icon_offset(uint16_t species, bool egg) {
@@ -168,6 +178,26 @@ bool romart_icon_frame(uint16_t species, bool egg, int* bank) {
   RomMonLoc loc;
   loc.tiles = off; loc.pal = s_palid[row]; loc.ok = 1;
   if (!rom_mon_icon_at(&s_rm, &loc, 0, s_stage)) { log_line("romart: icon %u read failed", (unsigned)row); return false; }
+  *bank = s_palid[row];
+  assert(*bank >= 0 && *bank < ROM_MON_PALS);
+  return true;
+}
+
+/* Both icon frames in ONE file read (frames are adjacent in the sheet; rom_mon_locate bounded
+ * ROM_MON_ICON_FRAMES * ROM_MON_ICON_BYTES). Frame 0 lands in romart_stage(), frame 1 in romart_stage1(). */
+bool romart_icon_frames(uint16_t species, bool egg, int* bank) {
+  assert(bank != 0);
+  assert(ROM_MON_ICON_FRAMES == 2);
+  if (s_status != RA_OK || !bank) return false;
+  if (!egg && (species == 0 || species > 411)) return false;
+  uint16_t row = egg ? RA_EGG_ROW : species;
+  assert(row < RA_ROWS);
+  uint32_t off = romart_icon_offset(species, egg);
+  if (off == ROM_MON_OFF_NONE) return false;
+  if (!s_rm.ok || !s_rm.rc->read(s_rm.rc->ctx, off, s_stage, 2 * ROM_MON_ICON_BYTES)) {
+    log_line("romart: icon %u 2-frame read failed", (unsigned)row);
+    return false;
+  }
   *bank = s_palid[row];
   assert(*bank >= 0 && *bank < ROM_MON_PALS);
   return true;
