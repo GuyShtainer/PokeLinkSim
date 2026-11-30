@@ -33,6 +33,16 @@ TradeGame   trade_detect_game(const uint8_t* save, int slot, const uint8_t* sb1)
 bool        trade_layout(TradeGame g, TradeLayout* out);   /* false for UNKNOWN */
 const char* trade_game_name(TradeGame g);
 
+/* ---- chooser preview (S1 box strip), pure so the host suite pins the per-game offsets ----
+ * Fills up to 6 party entries from a SaveBlock1: species + level per mon; an egg stores
+ * TRADE_PV_EGG, a bad egg TRADE_PV_BAD in place of the species. Returns the entry count. */
+#define TRADE_PV_EGG 0xFFFFu
+#define TRADE_PV_BAD 0xFFFEu
+int trade_preview_party(TradeGame g, const uint8_t* sb1, uint16_t sp[6], uint8_t lv[6]);
+
+/* Same file? Case-insensitive (FAT), repeated '/' collapsed, trailing '/' ignored. */
+bool trade_path_same(const char* a, const char* b);
+
 /* SaveBlock2 security key that Emerald (@0xAC) and FRLG (@0xF20) XOR into money,
  * coins, and gameStats. Returns 0 for Ruby/Sapphire (no key) — i.e. plaintext. */
 uint32_t    trade_encryption_key(const uint8_t* save, int slot, TradeGame g);
