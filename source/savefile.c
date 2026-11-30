@@ -1,5 +1,6 @@
 #include "savefile.h"
 
+#include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -609,6 +610,8 @@ static SfStatus trade_extract_loc(const char* path, const TradeLoc* loc, uint8_t
 static SfStatus trade_extract_many(const char* path, const TradeLoc locs[], int n, uint8_t* work,
                                    uint8_t cores[][100], bool tails[], TradeGame* out_game,
                                    uint16_t sp[]) {
+  assert(path != NULL && locs != NULL);
+  assert(work != NULL && cores != NULL && tails != NULL && sp != NULL);
   if (n < 1 || n > SF_MAX_TRADE || !out_game) return SF_ERR_LAYOUT;
   uint32_t size = 0;
   SfStatus st = sf_read_full(path, work, G3_SAVE_FILE_SIZE, &size);
@@ -630,6 +633,8 @@ static SfStatus trade_extract_many(const char* path, const TradeLoc locs[], int 
 
 /* True when any loc repeats within locs[0..n). */
 static bool trade_locs_have_dup(const TradeLoc locs[], int n) {
+  assert(locs != NULL);
+  assert(n >= 0 && n <= SF_MAX_TRADE);
   for (int i = 0; i < n; i++)
     for (int j = i + 1; j < n; j++)
       if (trade_loc_eq(&locs[i], &locs[j])) return true;

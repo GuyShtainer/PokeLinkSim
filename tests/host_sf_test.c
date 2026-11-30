@@ -118,8 +118,8 @@ static int exists(const char* p) { FILINFO fi; return f_stat(p, &fi) == FR_OK; }
 
 /* A location repeated within one side must be refused before any read or write. */
 static void run_dup(int side_b) {
-  static const TradeLoc ok[3] = { {TLOC_BOX,0,0,0}, {TLOC_BOX,0,0,1}, {TLOC_BOX,0,0,2} };
-  static const TradeLoc dup[3] = { {TLOC_BOX,0,0,1}, {TLOC_BOX,0,0,2}, {TLOC_BOX,0,0,1} };
+  static const TradeLoc ok[3] = { {TLOC_BOX,0,0,1}, {TLOC_BOX,0,0,2}, {TLOC_BOX,0,0,3} };
+  static const TradeLoc dup[3] = { {TLOC_PARTY,0,3,7}, {TLOC_BOX,0,0,2}, {TLOC_PARTY,0,0,0} };
   CHECK(mount_fresh(), "dup: mount");
   CHECK(put_file("/a.sav", g_fix[0], g_fix_len[0]) && put_file("/b.sav", g_fix[1], g_fix_len[1]),
         "dup: copy fixtures");
