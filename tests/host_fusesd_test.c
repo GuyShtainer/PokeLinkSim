@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <signal.h>
+#include <unistd.h>
 
 #include "ff.h"
 #include "crc32.h"
@@ -624,6 +626,32 @@ static void t_stale_alloc_cut(int k) {
   check("stale_alloc_cut_rerun", bad == 0 && tries > 8, why[0] ? why : "too few cuts tried");
 }
 
+/* R2: a stale tmp whose chain loops back into itself must be refused, not walked forever. A hang is
+ * a FAIL: SIGALRM prints it and exits non-zero instead of stalling the gate. */
+static void on_alarm(int sig) {
+  static const char m[] = "CASE stale_cycle_refused_fat32 FAIL: hang (SIGALRM)\nCASES 0/0\n";
+  (void)sig;
+  (void)!write(1, m, sizeof m - 1);
+  _exit(3);
+}
+static void t_stale_cycle(int k) {
+  FuseResult r; FuStatus st; FIL f; DWORD tcl, mid; unsigned char* sec; uint32_t i;
+  if (k != 0) return;
+  if (!mk_card(k) || !big_file(TMP, g_plan.total, 0)) { report("stale_cycle_setup", k, "setup"); return; }
+  if (f_open(&f, TMP, FA_READ) != FR_OK) { report("stale_cycle_setup", k, "open tmp"); return; }
+  tcl = f.obj.sclust; (void)f_close(&f);
+  mid = tcl + 1000u;
+  sec = rd_sector(g_fs.fatbase + (mid * 4u) / 512u);
+  if (!sec) { report("stale_cycle_setup", k, "no FAT sector"); return; }
+  for (i = 0; i < 4; i++) sec[(mid * 4u) % 512u + i] = (uint8_t)((tcl + 10u) >> (8 * i));   /* back into the chain */
+  if (!remount()) { report("stale_cycle_setup", k, "remount"); return; }
+  signal(SIGALRM, on_alarm);
+  alarm(30);
+  st = run(&r);
+  alarm(0);
+  check("stale_cycle_refused", st == FU_SHARED_CHAIN && exists(TMP) && !exists(OUT), "a looping stale chain was not refused");
+}
+
 /* m3: a byte of out corrupted after the swap is caught by the 1-MiB samples. */
 static void t_sample_flip(int k) {
   FuseResult r; FuStatus st;
@@ -941,7 +969,7 @@ int main(void) {
   for (k = 0; k < 2; k++) {
     clear_hooks();
     t_happy(k); t_io_fail(k); t_lie(k); t_balance(k); t_full(k); t_frag(k); t_cancel(k);
-    t_magic(k); t_swallowed(k); t_swap_fail(k); t_garbage_tail(k); t_stale_chain(k); t_stale_alloc_cut(k); t_sample_flip(k); t_expand_cut(k); t_unlink_cut_old(k); t_job_guards(k); t_reopen_family(k); t_shared(k); t_scratch_rom(k); t_pat(k);
+    t_magic(k); t_swallowed(k); t_swap_fail(k); t_garbage_tail(k); t_stale_chain(k); t_stale_alloc_cut(k); t_stale_cycle(k); t_sample_flip(k); t_expand_cut(k); t_unlink_cut_old(k); t_job_guards(k); t_reopen_family(k); t_shared(k); t_scratch_rom(k); t_pat(k);
     t_hints(k); t_outguard(k); t_outdir(k); t_free(k);
   }
   printf("CASES %d/%d\n", g_pass, g_total);

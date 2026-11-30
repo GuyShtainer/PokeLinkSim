@@ -19,3 +19,10 @@ FILES
   storage device. You need to provide a low level disk I/O module written to
   control the storage device that attached to the target system.
 
+
+POKELINKSIM LOCAL CHANGES TO THIS COPY
+
+  ff.c, f_lseek() CREATE_LINKMAP: the chain walk loop ends when the link map is full
+  (ulen > tlen) as well as at the end of the chain, so a FAT entry that points back into
+  the chain cannot loop forever. Marked "PokeLinkSim: bounded walk, F3a re-verify R2".
+  The caller still sees FR_NOT_ENOUGH_CORE, because ulen > tlen. Re-apply on a FatFs update.

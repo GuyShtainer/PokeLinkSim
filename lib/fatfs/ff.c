@@ -4474,7 +4474,7 @@ FRESULT f_lseek (
 					if (ulen <= tlen) {		/* Store the length and top of the fragment */
 						*tbl++ = ncl; *tbl++ = tcl;
 					}
-				} while (cl < fs->n_fatent);	/* Repeat until end of chain */
+				} while (cl < fs->n_fatent && ulen <= tlen);	/* Repeat until end of chain (PokeLinkSim: bounded walk, F3a re-verify R2) */
 			}
 			*fp->cltbl = ulen;	/* Number of items used */
 			if (ulen <= tlen) {
