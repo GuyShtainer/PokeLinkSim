@@ -229,8 +229,18 @@ rm -rf build-vsd-pr PokeLinkSim-vsd-pr.elf PokeLinkSim-vsd-pr.gba PokeLinkSim-vs
 PR_LINES="$PR_LINES
 planted-red E5 (rom_known_match forced true): RED ($E5_PR, both flipped cases FAIL) ok"
 # ---- end F3b block ----------------------------------------------------------------------------------------
+
+# ---- F4 proofs: --check on every artifact, stock artless + Emerald boots, three planted-reds ---------------
+step "F4 --check on every artifact, fused boot, planted-reds (app code, record size, tail pad)"
+"$PY" tools/fuse_f4.py --out "$SCR/f4" | tee "$SCR/f4.log"
+grep -qx 'F4 CHECK 3/3' "$SCR/f4.log"
+grep -qx 'F4 BOOT ok' "$SCR/f4.log"
+grep -qx 'F4 PLANTED-RED 3/3' "$SCR/f4.log"
+F4_LINES="$(grep -E '^F4 (CHECK|BOOT|PLANTED-RED)' "$SCR/f4.log")"
+# ---- end F4 block ------------------------------------------------------------------------------------------
 STEP="done"
 echo "$E1_LINE"
+echo "$F4_LINES"
 echo "$E2_LINES"
 echo "$FT_LINE"
 echo "$HK_LINE"
