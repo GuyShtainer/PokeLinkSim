@@ -2,6 +2,7 @@
 #define ROM_ART_H
 #include <stdint.h>
 #include <stdbool.h>
+#include "rom_map.h"
 
 /*
  * The user's own retail Pokemon ROM as the app's ONLY art source. PokeLinkSim ships no
@@ -33,6 +34,11 @@ const char* romart_label(void);
  * palette bank (0..2) comes back in *bank. One checked file read. */
 bool romart_icon_frame(uint16_t species, bool egg, int* bank);
 uint8_t* romart_stage(void);                   /* the 512 B frame romart_icon_frame just read */
+/* BOTH frames in one read: frame 0 -> romart_stage(), frame 1 -> romart_stage1() (stage + 512). */
+bool romart_icon_frames(uint16_t species, bool egg, int* bank);
+uint8_t* romart_stage1(void);
+/* The open ROM's reader context (for rom_sprite_*), or NULL unless RA_OK. */
+const RomCtx* romart_ctx(void);
 /* FILE offset of that icon (ROM_MON_OFF_NONE if none / no ROM): box loads sort by it. */
 uint32_t romart_icon_offset(uint16_t species, bool egg);
 const uint16_t* romart_icon_pals(void);        /* 3 x 16 RGB15, bit 15 clear, valid while RA_OK */

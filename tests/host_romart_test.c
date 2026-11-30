@@ -1153,6 +1153,41 @@ static void sum_rom(const char* dir, const char* name, int expect_hand) {
   fclose(f);
 }
 
+/* ======================= L2: the one-read two-frame icon (romart_icon_frames) ======================= */
+/* rom_art.c itself pulls tonc + FatFs, so the host case checks the pure readers: ONE 1,024 B
+ * rc.read at loc.tiles equals rom_mon_icon_at(frame 0) followed by rom_mon_icon_at(frame 1). */
+static int two_fails = 0, two_checks = 0;
+static void two_rom(const char* dir, const char* name) {
+  char path[512];
+  snprintf(path, sizeof path, "%s/%s.gba", dir, name);
+  FILE* f = fopen(path, "rb");
+  if (!f) { printf("TWOFRAME %-9s SKIP (no ROM)\n", name); return; }
+  SumFile sf = { f }; RomCtx rc; RomMon rm;
+  fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+  memset(&rm, 0, sizeof rm);
+  if (sz < 0 || !rom_open(&rc, sum_read, &sf, (uint32_t)sz) || !rom_mon_open(&rm, &rc)) {
+    printf("FAIL: %s two-frame: open\n", name); two_fails++; fclose(f); return;
+  }
+  static const uint16_t sp[5] = { 1, 25, 150, 386, 412 };   /* 412 = the Egg row */
+  for (int i = 0; i < 5; i++) {
+    RomMonLoc loc;
+    if (!rom_mon_locate(&rm, sp[i], 0, &loc)) { printf("FAIL: %s locate %u\n", name, (unsigned)sp[i]); two_fails++; continue; }
+    uint8_t one[2 * ROM_MON_ICON_BYTES], a[ROM_MON_ICON_BYTES], b[ROM_MON_ICON_BYTES];
+    int ok = rc.read(rc.ctx, loc.tiles, one, 2 * ROM_MON_ICON_BYTES) &&
+             rom_mon_icon_at(&rm, &loc, 0, a) && rom_mon_icon_at(&rm, &loc, 1, b) &&
+             memcmp(one, a, ROM_MON_ICON_BYTES) == 0 && memcmp(one + ROM_MON_ICON_BYTES, b, ROM_MON_ICON_BYTES) == 0;
+    two_checks++;
+    if (!ok) { printf("FAIL: %s species %u: one 1024 B read != frame0 + frame1\n", name, (unsigned)sp[i]); two_fails++; }
+  }
+  fclose(f);
+}
+static int two_run(const char* dir) {
+  two_rom(dir, "Emerald"); two_rom(dir, "FireRed"); two_rom(dir, "LeafGreen");
+  two_rom(dir, "Ruby");    two_rom(dir, "Sapphire");
+  printf("two-frame: %d checks, %d failure(s)\n", two_checks, two_fails);
+  return two_fails;
+}
+
 int main(int argc, char** argv) {
   const char* dir = getenv("PLS_ROM_DIR");
   if (argc > 1) dir = argv[1];
@@ -1170,6 +1205,7 @@ int main(int argc, char** argv) {
   sum_rom(dir, "Emerald", 1); sum_rom(dir, "FireRed", 1); sum_rom(dir, "LeafGreen", 1);
   sum_rom(dir, "Ruby", 0);    sum_rom(dir, "Sapphire", 0);
   g_total_fail += sum_fails;
+  g_total_fail += two_run(dir);
   if (sum_skips && !getenv("PLS_ALLOW_SKIP")) {
     printf("host_romart: %d of 5 ROMs missing under %s -- the gate needs all five "
            "(PLS_ALLOW_SKIP=1 runs synthetic-only)\n", sum_skips, dir);
