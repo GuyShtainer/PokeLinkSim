@@ -3,13 +3,13 @@
 # chunk loop on stdio). One "CASE <name> PASS|FAIL: <why>" line per case, then "CASES p/t",
 # then "ROMS n/5" as the LAST line. Exit 1 on any FAIL; under PLS_FUSE_REQUIRE=1 also unless n == 5.
 # Env: FUSE_SCRATCH (scratch dir, never the repo), FUSE_BIN_DIR (holds fuse_host),
-#      PLS_APP (default <repo>/PokeLinkSim.gba), PLS_TURBO (default beside PLS_APP),
+#      PLS_APP (default <repo>/PokeLinkSim-artless.gba), PLS_TURBO (default beside PLS_APP),
 #      PLS_ROM_DIR (the user's own ROMs). No ROM byte, size, CRC or hash is written here.
 set -Eeuo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 S="${FUSE_SCRATCH:?FUSE_SCRATCH not set}/equiv.$$"
 BIN="${FUSE_BIN_DIR:?FUSE_BIN_DIR not set}"
-APP="${PLS_APP:-$ROOT/PokeLinkSim.gba}"
+APP="${PLS_APP:-$ROOT/PokeLinkSim-artless.gba}"
 TURBO="${PLS_TURBO:-$(dirname "$APP")/PokeLinkSim-Turbo.gba}"
 RD="${PLS_ROM_DIR:-}"
 REQ="${PLS_FUSE_REQUIRE:-0}"

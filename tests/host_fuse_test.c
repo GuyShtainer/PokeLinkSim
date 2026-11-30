@@ -1,7 +1,7 @@
 /* Host test for source/fuse_core.c (+ rom_map.c's rom_identify, tools/crc32.c as oracle).
  * Output convention: one "CASE <name> PASS|FAIL: <why>" line per case, then "CASES p/t",
  * then (real ROMs) "ROMS n/5" as the LAST line. Exit 1 on any FAIL. Env:
- *   PLS_APP=<built PokeLinkSim.gba>  PLS_ROM_DIR=<dir of the user's own ROMs>
+ *   PLS_APP=<built PokeLinkSim-artless.gba>  PLS_ROM_DIR=<dir of the user's own ROMs>
  *   PLS_FUSE_REQUIRE=1  a missing app / ROM dir / ROM is a FAIL, never a SKIP.
  * No ROM byte, size, CRC or count is written in this file: the 16 MiB size is the plan's
  * constant FUSE_ROM_BYTES, everything else is computed from the files at run time. */

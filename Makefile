@@ -1,7 +1,7 @@
 #
 # Makefile for gba-record-mixer
 # Adapted from afska/gba-flashcartio's tonc template (itself from devkitPro).
-# Builds PokeLinkSim.gba with devkitARM + libtonc.
+# Builds PokeLinkSim-artless.gba with devkitARM + libtonc.
 #
 
 # === SETUP ===========================================================
@@ -77,7 +77,7 @@ export PATH := $(DEVKITARM)/bin:$(PATH)
 
 # === PROJECT DETAILS =================================================
 
-export PROJ := PokeLinkSim
+export PROJ := PokeLinkSim-artless
 TITLE       := PokeLinkSim
 
 LIBS        := -ltonc

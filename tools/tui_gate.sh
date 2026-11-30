@@ -105,7 +105,7 @@ ewram_gate() { # ewram_gate ELF
   arm-none-eabi-size "$1" | tail -1
   [ "$free" -ge 1024 ] || { echo "EWRAM free $free < 1024"; return 1; }
 }
-step "EWRAM free >= 1024 (stock)";  ewram_gate PokeLinkSim.elf
+step "EWRAM free >= 1024 (stock)";  ewram_gate PokeLinkSim-artless.elf
 step "EWRAM free >= 1024 (turbo)";  ewram_gate PokeLinkSim-Turbo.elf
 
 # 5. port check
@@ -153,7 +153,7 @@ stack() { # stack ELF BUILD_DIR MAKE_TARGET
   [ $((worst + 2048)) -le "$gap" ]
 }
 if [ "$STACK" = 1 ]; then
-  stack PokeLinkSim.elf build rebuild
+  stack PokeLinkSim-artless.elf build rebuild
   stack PokeLinkSim-Turbo.elf build_turbo turbo-rebuild
 fi
 STEP="done"
