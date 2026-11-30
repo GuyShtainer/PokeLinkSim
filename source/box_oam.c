@@ -76,6 +76,7 @@ static int8_t   s_strip_reuse[5];       /* grid slot lent to party tile row r (-
 static int8_t   s_strip_extra = -1;     /* grid slot lent to the offset tile      */
 static uint8_t* s_cache;                /* APP_BOX_SWAP_BYTES borrowed from g_entries (slot s at s*512), or NULL */
 static uint8_t  s_cache_ok[30];         /* slot's other icon pose is in the cache (a pose-capable slot) */
+static uint8_t  s_pend;                 /* odd slots still owe the current pose (boxoam_pose_pump)  */
 static uint8_t  s_frame_shown[30];      /* which pose the slot's VRAM tiles hold (0/1)  */
 static uint8_t  s_pose;                 /* the pose the whole grid is on (set by boxoam_set_frame) */
 static int      s_hand_bob;             /* glove nudge 0/1 px up (applied in boxoam_cursor_xy) */
@@ -228,7 +229,7 @@ void boxoam_enter(void) {
   oam_init(s_shadow, 128);                          /* clears shadow to hidden      */
   for (int i = 0; i < 30; i++) { s_occupied[i] = 0; s_iconbank[i] = 0; }
   s_bob = 0;
-  s_pose = 0; s_hand_bob = 0; s_tip_on = false; s_cache_logged = false;
+  s_pose = 0; s_pend = 0; s_hand_bob = 0; s_tip_on = false; s_cache_logged = false;
   for (int i = 0; i < 30; i++) { s_cache_ok[i] = 0; s_frame_shown[i] = 0; }
   s_cache = 0;
 
@@ -348,6 +349,9 @@ void boxoam_load_box(const PkMon box[30]) {
  * (boxoam_set_bob) only moves the slots that are not. */
 #ifdef PLS_SWAP_PROBE
 volatile uint8_t pls_probe_vc[256]; volatile uint32_t pls_probe_n;
+static void probe_mark(void) {
+  if (pls_probe_n < sizeof pls_probe_vc) pls_probe_vc[pls_probe_n++] = (uint8_t)REG_VCOUNT;   /* never shipped; 160..227 fit a byte */
+}
 #endif
 bool boxoam_set_frame(int f) {
   f &= 1;
@@ -365,16 +369,37 @@ bool boxoam_set_frame(int f) {
     for (int s = 0; s < 30; s++) s_cache_ok[s] = 0;
     return false;
   }
-  bool cap = false;
+  bool cap = false, pend = false;
   for (int s = 0; s < 30; s++) {
     if (!s_cache_ok[s] || s_covered[s]) continue;
     cap = true;
-    if (s_frame_shown[s] != f) { swap_cache_slot(s); s_frame_shown[s] = (uint8_t)f; }
+    if (s_frame_shown[s] == f) continue;
+    if ((s & 1) == 0) { swap_cache_slot(s); s_frame_shown[s] = (uint8_t)f; }   /* even: now */
+    else pend = true;                                                           /* odd: next vblank's pump */
   }
+  if (pend) s_pend = 1;
 #ifdef PLS_SWAP_PROBE
-  if (pls_probe_n < sizeof pls_probe_vc) pls_probe_vc[pls_probe_n++] = (uint8_t)REG_VCOUNT;   /* never shipped; 160..227 fit a byte */
+  probe_mark();
 #endif
   return cap;
+}
+
+/* The deferred half of a pose swap: the odd slots boxoam_set_frame left for the next vblank (15 slots
+ * now, 15 next tick, so each return still lands inside vblank). Call it right after vsync() and BEFORE
+ * that tick's boxoam_set_frame, so the half it drains was queued by the previous tick. A no-op when
+ * nothing is queued, so a caller may run it every tick. It swaps toward the CURRENT pose (s_pose), so a
+ * set_frame that ran twice before the pump cannot leave a slot on a stale pose. */
+void boxoam_pose_pump(void) {
+  if (!s_pend) return;
+  s_pend = 0;
+  if (!s_cache || !app_entries_canary_ok()) return;      /* set_frame's own check turns the swap off */
+  for (int s = 1; s < 30; s += 2) {
+    if (!s_cache_ok[s] || s_covered[s] || s_frame_shown[s] == s_pose) continue;
+    swap_cache_slot(s); s_frame_shown[s] = s_pose;
+  }
+#ifdef PLS_SWAP_PROBE
+  probe_mark();
+#endif
 }
 
 void boxoam_set_bob(int dy) {

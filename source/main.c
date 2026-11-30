@@ -953,7 +953,7 @@ static void box_pick_modal(int s, const char* owner) {
       rdr_marks = false;
     }
     boxoam_cursor(cur, false);
-    vsync(); sfx_tick();
+    vsync(); boxoam_pose_pump(); sfx_tick();
     if (++tick >= 32) { tick = 0; frame ^= 1; bob ^= 1; boxoam_set_frame(frame); boxoam_set_bob(bob); }
     boxoam_commit();
     u16 mv  = key_repeat(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
@@ -2029,7 +2029,7 @@ static bool trade_pick_one(int side, const TradeLoc* edit_loc, TradeLoc* out_loc
   tp_render(&c, TP_D_GRID);
   while (!done) {
     boxoam_commit();
-    vsync(); sfx_tick();
+    vsync(); boxoam_pose_pump(); sfx_tick();
     if (++tick >= 32) { tick = 0; frame ^= 1; bob ^= 1; boxoam_set_frame(frame); boxoam_set_bob(bob); }
     u16 mv  = key_repeat(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
     u16 hit = key_hit(KEY_A | KEY_B | KEY_SELECT | KEY_START | KEY_L | KEY_R);
