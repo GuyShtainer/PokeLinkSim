@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Fuse lane gate (F1 on; later lanes append). Run from anywhere; works on the worktree it is in.
+#   bash tools/fuse_gate.sh LANE [--stack]
+# Log: /tmp/gate-fuse-LANE.log. Last line: "GATE GREEN LANE" or "GATE RED LANE: <step>".
+# First stage = tools/tui_gate.sh (no --stack). --stack then runs the STACKINFO builds and
+# tools/stack_chain.py on both ELFs with the full fuse edge list (rebuilds build/, build_turbo/).
+# Never delivers anything. Writes no ROM-derived number to any tracked file.
+set -Eeuo pipefail
+
+LANE="${1:?usage: fuse_gate.sh LANE [--stack]}"
+STACK=0
+[ "${2:-}" = "--stack" ] && STACK=1
+LOG="/tmp/gate-fuse-$LANE.log"
+if [ -z "${FUSE_GATE_INNER:-}" ]; then
+  set +e
+  FUSE_GATE_INNER=1 bash "$0" "$@" 2>&1 | tee "$LOG"
+  rc="${PIPESTATUS[0]}"
+  exit "$rc"
+fi
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+export DEVKITPRO=/opt/devkitpro DEVKITARM=/opt/devkitpro/devkitARM
+export PATH=/opt/devkitpro/devkitARM/bin:/opt/devkitpro/tools/bin:$PATH
+export PDNA_DIR=/Users/guyshtainer/VSCodeProjects/gba-toolkit/projects/PokeDNA
+export PLS_ROM_DIR=/Users/guyshtainer/VSCodeProjects/gba-toolkit/roms
+export PLS_FIXTURES=/Users/guyshtainer/VSCodeProjects/gba-toolkit/projects/PokeLinkSim/tests/fixtures
+export VSD_MGBA_VENDOR=/Users/guyshtainer/VSCodeProjects/gba-toolkit/projects/rec2mp4/vendor
+export PLS_FUSE_REQUIRE=1
+PY="$(command -v python3)"
+SCR="$(mktemp -d "${TMPDIR:-/tmp}/fuse-gate-$LANE.XXXXXX")"
+trap 'rm -rf "${SCR:?}"' EXIT
+export FUSE_SCRATCH="$SCR" FUSE_BIN_DIR="$SCR/bin"
+STEP=start
+red() { echo "GATE RED $LANE: $STEP"; exit 1; }
+trap 'red' ERR
+step() { STEP="$1"; echo "=== $1"; }
+MINCASES=30
+
+step "tui_gate (existing gate, no --stack)"
+bash tools/tui_gate.sh "$LANE"
+
+step "build_fuse_host"
+sh tools/build_fuse_host.sh
+
+step "host_fuse"
+export PLS_APP="$ROOT/PokeLinkSim.gba" PLS_TURBO="$ROOT/PokeLinkSim-Turbo.gba"
+"$FUSE_BIN_DIR/host_fuse" > "$SCR/hf.log"
+tail -2 "$SCR/hf.log"
+grep -qx 'ROMS 5/5' "$SCR/hf.log"
+HF_N="$(sed -n 's|^CASES \([0-9]*\)/\([0-9]*\)$|\1 \2|p' "$SCR/hf.log")"
+set -- $HF_N
+[ "$1" = "$2" ] && [ "$1" -ge "$MINCASES" ] || { echo "host_fuse CASES $HF_N (need n/n, n >= $MINCASES)"; false; }
+HF_LINE="host_fuse CASES $1/$2 ROMS 5/5"
+
+step "fuse_equiv"
+bash tests/fuse_equiv.sh > "$SCR/fe.log"
+tail -2 "$SCR/fe.log"
+grep -qx 'ROMS 5/5' "$SCR/fe.log"
+FE_N="$(sed -n 's|^CASES \([0-9]*\)/\([0-9]*\)$|\1 \2|p' "$SCR/fe.log")"
+set -- $FE_N
+[ "$1" = "$2" ] && [ "$1" -ge 25 ] || { echo "fuse_equiv CASES $FE_N (need n/n, n >= 25)"; false; }
+FE_LINE="fuse_equiv CASES $1/$2 ROMS 5/5"
+
+step "nm: record + salt, stamp == file size == __rom_end__ (stock, vsd)"
+for pair in "PokeLinkSim.elf PokeLinkSim.gba" "PokeLinkSim-vsd.elf PokeLinkSim-vsd.gba"; do
+  set -- $pair
+  syms="$(arm-none-eabi-nm "$1")"
+  echo "$syms" | grep -q ' g_pls_fuse$'
+  echo "$syms" | grep -q ' g_pls_stamp_salt$'
+  rec=$(( 16#$(echo "$syms" | awk '$3=="g_pls_fuse"{print $1}') - 0x08000000 ))
+  rend=$(( 16#$(echo "$syms" | awk '$3=="__rom_end__"{print $1}') - 0x08000000 ))
+  fsz=$(wc -c < "$2" | tr -d ' ')
+  stamped=$(od -An -tu4 -j $((rec + 16)) -N 4 "$2" | tr -d ' ')
+  [ "$stamped" = "$fsz" ] && [ "$fsz" = "$rend" ] || { echo "$2: stamp $stamped file $fsz rom_end $rend"; false; }
+  [ $((fsz + 511 + 16*1024*1024 + 0x2400)) -le $((20*1024*1024)) ] || { echo "$2: fused size over 20 MiB"; false; }
+  echo "$2: stamp == file size == __rom_end__ ($fsz B), fused image fits 20 MiB"
+done
+
+step "fuse_rom --check PokeLinkSim.gba"
+"$PY" -I tools/fuse_rom.py --check PokeLinkSim.gba | tee "$SCR/chk.log"
+grep -qx 'not fused, record found once, stamp ok' "$SCR/chk.log"
+
+step "magic occurs once in source/ (n2 greps)"
+for f in source/fuse_core.c source/fuse_core.h source/fused_rom.c source/fused_rom.h; do
+  [ "$(grep -c 'PLS_FUSE' "$f" || true)" = 0 ] || { echo "$f spells the magic"; false; }
+done
+[ "$(grep -rn "'P','L','S'" source | wc -l | tr -d ' ')" = 1 ] || { echo "magic initialiser count != 1"; false; }
+
+step "no ROM-derived data tracked"
+if git ls-files | grep -Ei '\.(gba|sav|vram|oam|pal)$|\.gba\.tmp$'; then echo "binary artifact tracked"; false; fi
+
+# stack: worst chain + 2048 must fit the IWRAM gap, with the full fuse edge list
+EDGES=(--edge romart_read_cb=f_lseek --edge romart_read_cb=f_read --edge rom_read_at=romart_read_cb
+       --edge rom_read_at=fused_rom_read --edge fuse_sd_run=f_expand --edge fuse_sd_run=f_mount)
+ewram_gate() { # ewram_gate ELF
+  local sym eheap iheap sp
+  sym="$(arm-none-eabi-nm "$1" | grep -E " (__eheap_start|__iheap_start|__sp_usr)$")"
+  eheap=$(echo "$sym" | awk '$3=="__eheap_start"{print $1}')
+  iheap=$(echo "$sym" | awk '$3=="__iheap_start"{print $1}')
+  sp=$(echo "$sym" | awk '$3=="__sp_usr"{print $1}')
+  local free=$(( 0x02040000 - 16#$eheap )) gap=$(( 16#$sp - 16#$iheap ))
+  echo "$1: EWRAM free $free B  IWRAM gap $gap B"
+  [ "$free" -ge 1024 ] || { echo "EWRAM free $free < 1024"; return 1; }
+}
+stack() { # stack ELF BUILD_DIR MAKE_TARGET
+  step "stack build $3"; make "$3" STACKINFO=1 2>&1 | tail -1
+  step "stack_chain $2"
+  local out worst gap
+  out="$("$PY" tools/stack_chain.py "$2" main "${EDGES[@]}")"
+  echo "$out" | tail -3
+  worst=$(echo "$out" | awk '/^TOTAL/{print $2}')
+  gap=$(ewram_gate "$1" | sed -n 's/.*IWRAM gap \([0-9]*\) B.*/\1/p')
+  [ -n "$worst" ] && [ -n "$gap" ] || { echo "stack: no TOTAL or gap"; return 1; }
+  echo "$1: worst chain $worst B, gap $gap B, margin $((gap - worst)) B (need >= 2048)"
+  [ $((worst + 2048)) -le "$gap" ]
+}
+if [ "$STACK" = 1 ]; then
+  stack PokeLinkSim.elf build rebuild
+  stack PokeLinkSim-Turbo.elf build_turbo turbo-rebuild
+fi
+STEP="done"
+echo "$HF_LINE"
+echo "$FE_LINE"
+echo "GATE GREEN $LANE"

@@ -8,6 +8,9 @@
 
 .SUFFIXES:
 
+# A failed stamp must leave no .gba behind (tools/stamp_app_crc.py).
+.DELETE_ON_ERROR:
+
 export TONCLIB := ${DEVKITPRO}/libtonc
 
 export PATH := $(DEVKITARM)/bin:$(PATH)
@@ -27,6 +30,7 @@ export OBJCOPY := $(PREFIX)objcopy
 	@$(OBJCOPY) -O binary $< $@
 	@echo built ... $(notdir $@)
 	@gbafix $@ -t$(TITLE)
+	$(if $(filter 0,$(STAMP)),,@python3 -I $(TOPDIR)/tools/stamp_app_crc.py $@)
 
 %.mb.elf :
 	@echo Linking multiboot
@@ -100,12 +104,16 @@ CFLAGS := -mcpu=arm7tdmi -mtune=arm7tdmi -O2 -DFLASHCARTIO_ED_ENABLE=1 -DFLASHCA
 CFLAGS += -Wall
 CFLAGS += $(INCLUDE)
 CFLAGS += -ffast-math -fno-strict-aliasing
+# build counter: only moves the stamp CRC (make clean; make PLS_STAMP_SALT=1 on a collision)
+CFLAGS += -DPLS_STAMP_SALT=$(or $(PLS_STAMP_SALT),0)
 CFLAGS += $(EXTRA_DEFS)          # extra -D / -Wno flags (the `turbo` target sets these)
 
 CXXFLAGS := $(CFLAGS) -fno-rtti -fno-exceptions
 
 ASFLAGS := $(ARCH) $(INCLUDE)
 LDFLAGS := $(ARCH) -Wl,--print-memory-usage,-Map,$(PROJ).map
+# fused_rom.c's locator record + salt are referenced by no code until F2: root them for --gc-sections
+LDFLAGS += -Wl,-u,g_pls_fuse -Wl,-u,g_pls_stamp_salt
 
 # --- emulator-only virtual-SD build: `make vsd` (tools/vsd.py) ---
 # Defines VSD_ENABLE, builds into its own directory and file name so the shipped
@@ -144,6 +152,9 @@ endif
 # === BUILD PROC ======================================================
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))
+
+# := overrides an inherited TOPDIR; the sub-make never enters this branch and inherits this value
+export TOPDIR := $(CURDIR)
 
 export OUTPUT := $(CURDIR)/$(TARGET)
 export VPATH  := \

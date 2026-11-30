@@ -97,3 +97,9 @@ docs/progress.html
 /tools/mkmap.py
 /tools/mkprogress.py
 /tools/hooks/
+
+# Fuse tooling (ip-legal 2026-11-30): temp outputs and dumps may hold ROM-derived bytes
+*.gba.tmp
+*.vram
+*.oam
+*.pal

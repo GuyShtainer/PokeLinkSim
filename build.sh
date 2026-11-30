@@ -11,6 +11,9 @@ docker run --rm \
   --user "$(id -u):$(id -g)" \
   -v "$(pwd)":/project \
   "$IMG" \
-  bash -c 'cd /project && make rebuild'
+  bash -c 'cd /project && make rebuild STAMP=0'
+
+# the container may lack Python: stamp on the host (same step the Makefile runs)
+python3 -I tools/stamp_app_crc.py PokeLinkSim.gba
 
 echo ">> Done. Output: $(pwd)/PokeLinkSim.gba"
