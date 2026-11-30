@@ -85,6 +85,8 @@ void ui_clear(void);
 /* Filled rectangle with a border. Style-aware: Pocket = 1px `border`; Cartridge =
  * double gold+`border` frame; Terminal = 1px `accent`; LCD = 2px `dim`. */
 void ui_panel(int x, int y, int w, int h, u16 fill, u16 border);
+/* Only the frame of ui_panel (no fill): recolours a border without repainting the contents. */
+void ui_panel_frame(int x, int y, int w, int h, u16 border);
 
 /* A horizontal divider line at pixel row y, from x..x+w. */
 void ui_hline(int x, int y, int w, u16 color);

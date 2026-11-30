@@ -434,3 +434,44 @@ bool trade_loc_eq(const TradeLoc* a, const TradeLoc* b) {
   if (a->kind == TLOC_PARTY) return a->pslot == b->pslot;
   return a->box == b->box && a->bslot == b->bslot;
 }
+
+int trade_preview_party(TradeGame g, const uint8_t* sb1, uint16_t sp[6], uint8_t lv[6]) {
+  assert(sb1 != NULL);
+  assert(sp != NULL && lv != NULL);
+  TradeLayout L;
+  if (!trade_layout(g, &L)) return 0;
+  int cnt = sb1[L.party_count_off];
+  if (cnt > 6) cnt = 6;
+  int n = 0;
+  for (int i = 0; i < cnt; i++) {
+    PkMon m;
+    if (!pk_decode_mon(sb1 + L.party_off + i * 100, true, &m)) continue;
+    if (m.isBadEgg)    sp[n] = TRADE_PV_BAD;
+    else if (m.isEgg)  sp[n] = TRADE_PV_EGG;
+    else if (m.species) sp[n] = m.species;
+    else continue;
+    lv[n] = m.level;
+    n++;
+  }
+  return n;
+}
+
+/* Next path byte, folding case and collapsing "//"; a trailing '/' reads as the end. */
+static int path_next(const char** pp) {
+  const char* p = *pp;
+  while (*p == '/' && (p[1] == '/' || p[1] == 0)) p++;
+  int c = (unsigned char)*p;
+  if (c) p++;
+  *pp = p;
+  return (c >= 'A' && c <= 'Z') ? c + ('a' - 'A') : c;
+}
+
+bool trade_path_same(const char* a, const char* b) {
+  assert(a != NULL);
+  assert(b != NULL);
+  for (;;) {
+    int ca = path_next(&a), cb = path_next(&b);
+    if (ca != cb) return false;
+    if (ca == 0) return true;
+  }
+}

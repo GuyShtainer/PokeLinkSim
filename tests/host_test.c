@@ -553,6 +553,46 @@ static void test_trade_apply(void) {
   else     printf("(no fixtures; trade-apply skipped)\n");
 }
 
+/* S1 chooser preview: per-game party offsets (FRLG 0x34/0x38 vs RSE 0x234/0x238), egg and bad-egg
+ * sentinels, and the same-save path normaliser (case, "//", trailing "/"). */
+static void test_trade_preview_and_path(void) {
+  assert(trade_path_same("/saves/Emerald.sav", "/saves/Emerald.sav"));
+  assert(trade_path_same("/SAVES/Emerald.sav", "/saves/emerald.SAV"));
+  assert(trade_path_same("/saves//Emerald.sav", "/saves/Emerald.sav"));
+  assert(trade_path_same("/saves/", "/saves"));
+  assert(trade_path_same("/SAVES/", "/saves//"));
+  assert(!trade_path_same("/saves/Emerald.sav", "/saves/Emerald2.sav"));
+  assert(!trade_path_same("/saves/Emerald.sav", "/saves2/Emerald.sav"));
+  assert(!trade_path_same("/a/b", "/a/bb"));
+  static const char* fx[3] = { "fixtures/POKEMON_EMER_BPEE00.sav", "fixtures/POKEMON_FIRE_BPRE01.sav",
+                               "fixtures/POKEMON_RUBY_AXVE02.sav" };
+  int ran = 0;
+  for (int k = 0; k < 3; k++) {
+    static uint8_t b[G3_SAVE_FILE_SIZE], sb[G3_SAVEBLOCK1_BYTES];
+    FILE* f = fopen(fx[k], "rb");
+    if (!f) continue;
+    size_t n = fread(b, 1, sizeof b, f); fclose(f);
+    Gen3SaveInfo info;
+    if (!gen3_parse(b, (uint32_t)n, &info) || !info.sb1_ok) continue;
+    assert(gen3_read_saveblock1(b, info.slot, sb) == G3_SAVEBLOCK1_BYTES);
+    TradeGame g = trade_detect_game(b, info.slot, sb);
+    PkMon ref[6]; bool frlg = false;
+    int cnt = pk_read_party_auto(sb, ref, &frlg);   /* independent route to the party */
+    assert((g == TG_FRLG) == frlg);
+    uint16_t sp[6]; uint8_t lv[6];
+    int got = trade_preview_party(g, sb, sp, lv);
+    assert(got == cnt && got >= 1);
+    for (int i = 0; i < got; i++) assert(sp[i] == ref[i].species && lv[i] == ref[i].level);
+    TradeLayout L; assert(trade_layout(g, &L));
+    sb[L.party_off + 19] |= 0x04;                    /* mon 0: egg flag (outside the checksum) */
+    assert(trade_preview_party(g, sb, sp, lv) == got && sp[0] == TRADE_PV_EGG);
+    sb[L.party_off + 19] |= 0x01;                    /* + bad-egg flag */
+    assert(trade_preview_party(g, sb, sp, lv) == got && sp[0] == TRADE_PV_BAD);
+    ran++;
+  }
+  printf("TRADE PREVIEW/PATH TESTS PASSED (%d fixture(s))\n", ran);
+}
+
 /* Full cross-game swap (Emerald <-> Ruby) on real saves: extract a mon from each,
  * place the other's into party slot 0, apply genuine receive effects, and confirm
  * BOTH saves still fully validate and the mons actually crossed over. */
@@ -1258,6 +1298,7 @@ int main(void) {
   test_fixtures();
   test_trade_apply();
   test_trade_detect_emerald_tail();
+  test_trade_preview_and_path();
   test_trade_swap();
   test_trade_box();
   test_trade_multi();

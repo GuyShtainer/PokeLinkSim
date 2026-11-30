@@ -6,6 +6,7 @@
 #   card-evo.img  card.img with Emerald box1.0 = Kadabra and FireRed box1.1 = Machoke
 #   card-rom.img  card.img plus /roms/Emerald.gba and art_rom=/roms/Emerald.gba
 #   golden-sf/    the host_sf n=1/3/6 outputs (needs $PLS_FIXTURES)
+#   golden-card/ the same on the card's own Emerald.sav + FireRed.sav (tools/mk_golden_card.sh)
 # Saves are COPIED from $PLS_ROM_DIR, never modified there. Directory order inside every
 # image is name-sorted (tools/host_walk.c) and every file has the ramdisk's fixed
 # timestamp, so the app's newest-first stable sort keeps that order. Idempotent: every
@@ -66,6 +67,8 @@ if [ -f "$FIX/POKEMON_EMER_BPEE00.sav" ] && [ -f "$FIX/POKEMON_FIRE_BPRE01.sav" 
 else
   echo "mk_card: no fixtures in $FIX, golden-sf not refreshed"
 fi
+
+sh "$ROOT/tools/mk_golden_card.sh"   # golden-card/: the same trade on the card's own saves
 
 for c in card card-evo card-rom; do
   echo "== $c.img sha256 $(shasum -a 256 "$CACHE/$c.img" | cut -d' ' -f1)"

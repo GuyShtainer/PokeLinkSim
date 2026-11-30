@@ -42,10 +42,11 @@ step() { STEP="$1"; echo "=== $1"; }
 
 # 2. sav_check
 step "build sav_check"
-if [ ! -x tools/sav_check ]; then
-  cc -O1 -Isource -DTP_HOST tools/sav_check.c source/gen3_save.c source/gen3_mon.c source/gen3_box.c \
-    source/trade.c source/data_tables.c source/gen3_names.c -o tools/sav_check
-fi
+# always rebuilt into $TMPD: the binary also links gen3_mon/gen3_box/trade, so an mtime test on
+# sav_check.c alone could run a stale one. tools/sav_check (used by mk_card/chains) is refreshed from it.
+cc -O1 -Isource -DTP_HOST tools/sav_check.c source/gen3_save.c source/gen3_mon.c source/gen3_box.c \
+  source/trade.c source/data_tables.c source/gen3_names.c -o "$TMPD/bin/sav_check"
+cp "$TMPD/bin/sav_check" tools/sav_check
 
 # 3. host tests: compiled from the worktree, run with the main checkout's tests/ as cwd
 # (they open fixtures/... relative to it). A test whose .c is not in the tree yet is skipped.
@@ -60,6 +61,7 @@ host() { # host NAME EXTRA_CFLAGS sources...   (NAME_test.c lives in tests/)
       host_tlist)     mod=tlist_core.c ;;
       host_tanim)     mod=trade_anim.c ;;
       host_romsprite) mod=rom_sprite.c ;;
+      host_borrow)    mod=app_borrow.c ;;
       *) echo "tests/${name}_test.c is missing"; return 1 ;;
     esac
     if [ -f "$S/$mod" ]; then echo "source/$mod exists but tests/${name}_test.c does not"; return 1; fi
@@ -80,6 +82,7 @@ host host_romart "" $S/rom_map.c $S/rom_lz77.c $S/rom_mon.c $S/rom_wallpaper.c $
 host host_romsprite "" $S/rom_sprite.c $S/rom_lz77.c $S/rom_map.c $S/rom_mon.c
 host host_artbuf "-Wall" $S/artbuf.c
 host host_nav "-Wall" $S/pls_nav.c
+host host_borrow "-Wall" $S/app_borrow.c
 }
 step "host sf (PLS_SF_REQUIRE=1)"
 PLS_SF_REQUIRE=1 sh tools/build_sf_host.sh
@@ -132,6 +135,9 @@ rm -rf "/tmp/gate-tui-$LANE-baseline"
 "$PY" tools/pls_trade_chain.py --rom PokeLinkSim-vsd.gba --out "/tmp/gate-tui-$LANE-baseline" --baseline | tail -8
 step "baseline FireRed.sav == golden-sf/n1_B.sav (byte-exact)"
 cmp "/tmp/gate-tui-$LANE-baseline/saves_FireRed.sav.post.sav" "$HOME/.cache/pokelinksim-vsd/golden-sf/n1_B.sav"
+step "baseline Emerald.sav == golden-card/n1_A.sav (byte-exact, the A side)"
+[ -f "$HOME/.cache/pokelinksim-vsd/golden-card/n1_A.sav" ] || sh tools/mk_golden_card.sh >/dev/null
+cmp "/tmp/gate-tui-$LANE-baseline/saves_Emerald.sav.post.sav" "$HOME/.cache/pokelinksim-vsd/golden-card/n1_A.sav"
 
 # 8. stack (rebuilds build/ and build_turbo/ with the call-graph flags; no -j: *.su races)
 stack() { # stack ELF BUILD_DIR MAKE_TARGET

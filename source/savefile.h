@@ -22,7 +22,8 @@ typedef enum {
   SF_ERR_PARSE,    /* save did not validate                          */
   SF_ERR_RENAME,   /* final rename failed (temp left for recovery)   */
   SF_ERR_LAYOUT,   /* internal: bad offsets / sector math            */
-  SF_ERR_DUP       /* a location repeated within one side's list     */
+  SF_ERR_DUP,      /* a location repeated within one side's list     */
+  SF_ERR_SAME      /* both paths name one file (same start cluster)   */
 } SfStatus;
 
 const char* sf_status_str(SfStatus s);

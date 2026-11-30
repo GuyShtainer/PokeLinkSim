@@ -41,8 +41,8 @@ HOLD_RE = re.compile(r"^h(\d+):(\S+)$")
 # Menu > Trade > Emerald (save 1, row 1) > FireRed (save 2, row 2) > confirm > commit, one
 # pair each (Emerald box1.0 <-> FireRed box1.1). Every flow-changing lane rewrites this.
 BASELINE_STEPS = (
-    "w240,@menu,DOWN,A,w120,@save1_list,DOWN,A,w120,@picker1,L,L,L,L,L,L,L,w30,A,A,"
-    "@picker1_added,START,w120,@save2_list,DOWN,DOWN,A,w120,@picker2,L,L,w30,RIGHT,A,A,"
+    "w240,@menu,DOWN,A,w120,@s1_list,DOWN,A,w30,DOWN,A,w30,START,w120,@picker1,"
+    "L,L,L,L,L,L,L,w30,A,A,@picker1_added,START,w120,@picker2,L,L,w30,RIGHT,A,A,"
     "@picker2_added,START,w260,@confirm,A,w60,@trading,w900,@done"
 )
 

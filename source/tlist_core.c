@@ -204,3 +204,16 @@ const char* tl_game_label(uint8_t tgame, const char* fname) {
   }
   return trade_game_name((TradeGame)tgame);
 }
+
+/* 4-column game tag for list rows: tl_game_label's result, shortened. Same tags as the
+ * Gen-3 mix list (Emer/Ruby/Sapp/R/S) plus FRed/LGrn/FRLG. Never longer than 4 characters. */
+const char* tl_game_tag4(uint8_t tgame, const char* fname) {
+  static const struct { const char* label; const char* tag; } k_tags[] = {
+    { "Emerald", "Emer" }, { "FireRed", "FRed" }, { "LeafGreen", "LGrn" }, { "Ruby", "Ruby" },
+    { "Sapphire", "Sapp" }, { "FireRed/LeafGreen", "FRLG" }, { "Ruby/Sapphire", "R/S" },
+  };
+  const char* lab = tl_game_label(tgame, fname);
+  for (unsigned i = 0; i < sizeof k_tags / sizeof k_tags[0]; i++)
+    if (!strcmp(lab, k_tags[i].label)) return k_tags[i].tag;
+  return "?";
+}

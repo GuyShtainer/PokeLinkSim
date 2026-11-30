@@ -562,3 +562,25 @@ void ui_type_chip(int x, int y, int w, int h, uint8_t type_id) {
   }
   ui_ptext_fit_tight(x + 2, ty, maxw, 0x7FFF, name);
 }
+
+/* L5a: only the frame of ui_panel (same styles, no fill) so a box can change its highlight colour
+ * without repainting its contents. Appended at the end: port_check pins line numbers above. */
+void ui_panel_frame(int x, int y, int w, int h, u16 border) {
+  switch (g_style) {
+    case ST_CARTRIDGE:
+      m3_frame(x, y, x + w - 1, y + h - 1, g_theme.gold);
+      m3_frame(x + 2, y + 2, x + w - 3, y + h - 3, border);
+      break;
+    case ST_TERMINAL:
+      m3_frame(x, y, x + w - 1, y + h - 1, g_theme.accent);
+      break;
+    case ST_LCD:
+      m3_frame(x, y, x + w - 1, y + h - 1, g_theme.dim);
+      m3_frame(x + 1, y + 1, x + w - 2, y + h - 2, g_theme.dim);
+      break;
+    case ST_POCKET:
+    default:
+      m3_frame(x, y, x + w - 1, y + h - 1, border);
+      break;
+  }
+}

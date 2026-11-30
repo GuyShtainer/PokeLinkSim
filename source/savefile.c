@@ -40,6 +40,7 @@ const char* sf_status_str(SfStatus s) {
     case SF_ERR_RENAME: return "rename failed";
     case SF_ERR_LAYOUT: return "layout error";
     case SF_ERR_DUP:    return "duplicate location";
+    case SF_ERR_SAME:   return "same save file";
     default:            return "?";
   }
 }
@@ -643,6 +644,20 @@ static bool trade_locs_have_dup(const TradeLoc locs[], int n) {
 
 static int loc_tag(const TradeLoc* loc) { return loc->kind == TLOC_BOX ? 100 + loc->box : loc->pslot; }
 
+/* File identity, not spelling: FatFs resolves ".", "..", trailing dots/spaces, 8.3 aliases and
+ * non-ASCII case, so two different path strings can name one file. Same start cluster = same
+ * file. Transient open (never under sf_backup); 0 when the file cannot be opened. */
+__attribute__((noinline)) static uint32_t sf_start_cluster(const char* p) {
+  FIL f; uint32_t c = 0;
+  if (f_open(&f, p, FA_READ) == FR_OK) { c = (uint32_t)f.obj.sclust; (void)f_close(&f); }
+  return c;
+}
+
+static bool sf_same_file(const char* a, const char* b) {
+  uint32_t ca = sf_start_cluster(a);
+  return ca != 0 && ca == sf_start_cluster(b);
+}
+
 SfStatus sf_trade(const char* pathA, const TradeLoc* locA,
                   const char* pathB, const TradeLoc* locB,
                   bool commit, bool make_backup, uint8_t* work, TradeResult* out) {
@@ -651,6 +666,7 @@ SfStatus sf_trade(const char* pathA, const TradeLoc* locA,
   TradeGame gA, gB; uint16_t givenA, givenB;
   SfStatus st;
 
+  if (sf_same_file(pathA, pathB)) { log_line("trade: both paths are one file"); return SF_ERR_SAME; }
   st = trade_extract_loc(pathA, locA, work, monA, &tailA, &gA, &givenA);
   if (st != SF_OK) { log_line("trade: extract A failed (%s)", sf_status_str(st)); return st; }
   st = trade_extract_loc(pathB, locB, work, monB, &tailB, &gB, &givenB);
@@ -743,6 +759,7 @@ SfStatus sf_trade_multi(const char* pathA, const TradeLoc locsA[],
     log_line("trade multi: duplicate location in a list");
     return SF_ERR_DUP;
   }
+  if (sf_same_file(pathA, pathB)) { log_line("trade multi: both paths are one file"); return SF_ERR_SAME; }
 
   /* Extract EVERY giveable mon from BOTH saves first (from un-touched inputs):
    * one read + parse per save, then n core reads. */

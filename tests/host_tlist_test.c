@@ -140,6 +140,15 @@ static void test_game_label(void) {
   CHECK(strcmp(tl_game_label(TG_FRLG, "save1.sav"), "FireRed/LeafGreen") == 0);       /* no hint */
   CHECK(strcmp(tl_game_label(TG_EMERALD, NULL), "Emerald") == 0);
   CHECK(strcmp(tl_game_label(TG_UNKNOWN, "Emerald.sav"), "Unknown") == 0);
+  CHECK(strcmp(tl_game_tag4(TG_EMERALD, "Emerald.sav"), "Emer") == 0);
+  CHECK(strcmp(tl_game_tag4(TG_FRLG, "FireRed.sav"), "FRed") == 0);
+  CHECK(strcmp(tl_game_tag4(TG_FRLG, "leafgreen.sav"), "LGrn") == 0);
+  CHECK(strcmp(tl_game_tag4(TG_RS, "Ruby.sav"), "Ruby") == 0);
+  CHECK(strcmp(tl_game_tag4(TG_RS, "Sapphire.sav"), "Sapp") == 0);
+  CHECK(strcmp(tl_game_tag4(TG_FRLG, "Pokemon Emerald (USA) 2.sav"), "FRLG") == 0);   /* hint disagrees */
+  CHECK(strcmp(tl_game_tag4(TG_RS, "save1.sav"), "R/S") == 0);
+  CHECK(strcmp(tl_game_tag4(TG_UNKNOWN, NULL), "?") == 0);
+  CHECK(strcmp(tl_game_tag4(TG_EMERALD, NULL), "Emer") == 0);
 }
 
 int main(void) {
