@@ -106,6 +106,8 @@ CXXFLAGS := $(CFLAGS) -fno-rtti -fno-exceptions
 
 ASFLAGS := $(ARCH) $(INCLUDE)
 LDFLAGS := $(ARCH) -Wl,--print-memory-usage,-Map,$(PROJ).map
+# fused_rom.c's locator record + salt are referenced by no code until F2: root them for --gc-sections
+LDFLAGS += -Wl,-u,g_pls_fuse -Wl,-u,g_pls_stamp_salt
 
 # --- emulator-only virtual-SD build: `make vsd` (tools/vsd.py) ---
 # Defines VSD_ENABLE, builds into its own directory and file name so the shipped

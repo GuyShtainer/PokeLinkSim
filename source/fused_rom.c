@@ -15,9 +15,10 @@
 #define PLS_STAMP_SALT 0
 #endif
 
-/* `used` survives --gc-sections, which would otherwise drop a record nothing references;
- * `aligned(4)` because the tools patch its u32 fields in place. Initialised element-wise:
- * this initialiser is the ONE copy of the magic in the whole image. Zeros except the
+/* `used` stops the compiler dropping the record, but --gc-sections (gba.specs) would still
+ * drop its section while nothing references it: this toolchain ignores `retain`, so the
+ * Makefile roots both symbols with `-Wl,-u,...` (LDFLAGS). `aligned(4)` because the tools
+ * patch its u32 fields in place. Initialised element-wise: this initialiser is the ONE copy of the magic in the whole image. Zeros except the
  * magic: the unfused state; the post-link stamp writes app_len and app_crc. */
 const volatile PlsFuseRec __attribute__((used, aligned(4))) g_pls_fuse = {
   { 'P', 'L', 'S', '_', 'F', 'U', 'S', 'E' }, 0u, 0u, 0u, 0u
