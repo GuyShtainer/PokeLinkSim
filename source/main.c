@@ -1450,7 +1450,7 @@ static void s1_cell(int x, int y, uint16_t sp, uint8_t lv, u16 ink) {
   }
   if (sp != TRADE_PV_EGG) {
     char l[6]; siprintf(l, "%d", lv);
-    ui_ptext_right(x + 34, y + 4, UI_DIM, l);   /* 4 px clear of the next cell */
+    ui_ptext_tight(x + 34 - ui_ptext_w_tight(l), y + 4, UI_DIM, l);   /* tight face: "100" stays clear of the tag */
   }
 }
 
