@@ -119,7 +119,33 @@ if [ "$STACK" = 1 ]; then
   stack PokeLinkSim.elf build rebuild
   stack PokeLinkSim-Turbo.elf build_turbo turbo-rebuild
 fi
+step "build_fusesd_host + host_fusesd (fuse_sd engine, FAT32 + exFAT)"
+sh tools/build_fusesd_host.sh > "$SCR/fs.log"
+tail -2 "$SCR/fs.log"
+FS_N="$(sed -n 's|^CASES \([0-9]*\)/\([0-9]*\)$|\1 \2|p' "$SCR/fs.log")"
+set -- $FS_N
+[ "$1" = "$2" ] && [ "$1" -ge 52 ] || { echo "host_fusesd CASES $FS_N (need n/n, n >= 52)"; false; }
+FS_LINE="host_fusesd CASES $1/$2"
+! grep -q ' FAIL' "$SCR/fs.log"
+
+# Planted-red builds: each mutant must exit non-zero AND fail its named case.
+planted() {
+  step "planted red $1 (must fail $2)"
+  if FUSESD_DEFS="-DFUSE_TEST_SKIP_$1" FUSESD_SUFFIX="_$1" sh tools/build_fusesd_host.sh > "$SCR/pr-$1.log" 2>&1; then
+    echo "planted-red $1 stayed GREEN"; false
+  fi
+  grep -q "^CASE $2 FAIL" "$SCR/pr-$1.log" || { echo "planted-red $1 did not fail $2"; false; }
+  PR_LINES="$PR_LINES
+planted-red $1: RED ($2 FAIL) ok"
+}
+PR_LINES=""
+planted EXPAND_SYNC balance_cut_1_fat32
+planted PAT pat_cleared_fat32
+planted OUT_GUARD out_is_app_fat32
+
 STEP="done"
 echo "$HF_LINE"
 echo "$FE_LINE"
+echo "$FS_LINE"
+echo "$PR_LINES" | sed 1d
 echo "GATE GREEN $LANE"
