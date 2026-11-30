@@ -293,6 +293,15 @@ static bool rh_trunc(void) {
   return f_close(&f) == FR_OK && ok;
 }
 
+static bool rh_flip(void) {
+  FIL f; uint8_t b = 0; UINT n = 0; bool ok;
+  if (f_open(&f, OUT, FA_READ | FA_WRITE) != FR_OK) return false;
+  ok = f_lseek(&f, 5u * 1048576u + 7u) == FR_OK && f_read(&f, &b, 1, &n) == FR_OK && n == 1;
+  b ^= 0x5A;
+  ok = ok && f_lseek(&f, 5u * 1048576u + 7u) == FR_OK && f_write(&f, &b, 1, &n) == FR_OK && n == 1;
+  return f_close(&f) == FR_OK && ok;
+}
+
 /* ---- cases -------------------------------------------------------------------------------------- */
 
 static void t_happy(int k) {
@@ -367,7 +376,8 @@ static void t_balance(int k) {
     end = free_scan();
     snprintf(name, sizeof name, "%s", nm[c]);
     if (shared) {
-      report(name, k, end == free_scan() ? NULL : "unstable");
+      DWORD nc = (g_plan.total + (uint32_t)g_fs.csize * 512u - 1u) / ((uint32_t)g_fs.csize * 512u);
+      report(name, k, end == start - nc ? NULL : "shared chain: free is not start minus one image");
     } else {
       char why[96];
       snprintf(why, sizeof why, "rerun st=%d, free %u -> %u (cut %lu of %lu)", (int)st2, (unsigned)start, (unsigned)end, cuts[c], cnt);
@@ -584,6 +594,88 @@ static void t_stale_chain(int k) {
   st = run(&r);
   check("stale_chain_refused", st == FU_SHARED_CHAIN && exists(TMP) && !exists(OUT) && free_scan() == before &&
         file_crc("/saves.sav", &len) == want_crc && len == sizeof sav, "a torn stale chain was followed or the run went on");
+}
+
+/* m3: a byte of out corrupted after the swap is caught by the 1-MiB samples. */
+static void t_sample_flip(int k) {
+  FuseResult r; FuStatus st;
+  if (!mk_card(k)) return;
+  g_reopen_hook = rh_flip; st = run(&r); clear_hooks();
+  check("sample_flip", st == FU_UNVERIFIED && r.why == UV_SAMPLE && r.fail_at == 5u * 1048576u && exists(OUT),
+        "want UV_SAMPLE at 5 MiB with out kept");
+}
+
+/* m4: cuts inside f_expand and inside step 6's unlink. Never neither; the rerun finishes. The
+ * stranded clusters are recorded (INFO lines), not asserted: only chkdsk can reclaim them. */
+static void t_expand_cut(int k) {
+  static const long cuts[3] = { 1, 2, 8 };
+  int c, with_old;
+  for (with_old = 0; with_old < 2; with_old++) {
+    for (c = 0; c < 3; c++) {
+      FuseResult r; FuStatus st; DWORD base, left; char nm[40]; bool neither, again;
+      if (!mk_card(k)) return;
+      if (with_old && run(&r) != FU_OK) { report("expand_cut_setup", k, "setup"); return; }
+      base = free_scan();
+      rd_cut_sectors = cuts[c];
+      (void)run(&r);
+      remount();
+      neither = with_old && !file_is_image(OUT);
+      st = run(&r);
+      again = st == FU_OK && file_is_image(OUT) && !exists(TMP);
+      left = free_scan();
+      printf("INFO expand_cut old=%d cut=%ld %s: stranded %d clusters\n", with_old, cuts[c], KN[k], (int)base - (int)left - (with_old ? 0 : (int)((g_plan.total + (uint32_t)g_fs.csize * 512u - 1u) / ((uint32_t)g_fs.csize * 512u))));
+      snprintf(nm, sizeof nm, "expand_cut_%s_%ld", with_old ? "old" : "fresh", cuts[c]);
+      check(nm, !neither && again, "old output lost, or the rerun did not finish");
+    }
+  }
+}
+
+static void t_unlink_cut_old(int k) {
+  FuseResult r; FuStatus st; unsigned long cnt; long cut; int bad = 0, tries = 0; char why[100] = "";
+  if (!mk_card(k)) return;
+  if (run(&r) != FU_OK) { report("unlink_cut_setup", k, "setup"); return; }
+  rd_snapshot();
+  g_th = h_count; g_phase_n = 0;
+  (void)run(&r); clear_hooks();
+  cnt = g_wlast - g_w0;
+  for (cut = (long)cnt - 8; cut <= (long)cnt + 1; cut++) {
+    bool alive;
+    rd_restore();
+    if (!remount()) { report("unlink_cut_setup", k, "remount"); return; }
+    g_cut_k = cut; g_th = h_cut;
+    (void)run(&r); clear_hooks();
+    remount();
+    alive = file_is_image(OUT) || file_is_image(TMP);       /* old or new output, or the verified tmp */
+    st = run(&r);
+    tries++;
+    if (!(alive && st == FU_OK && file_is_image(OUT)) && !bad) snprintf(why, sizeof why, "cut %ld of %lu: alive=%d rerun=%d", cut, cnt, alive, (int)st);
+    if (!(alive && st == FU_OK && file_is_image(OUT))) bad++;
+  }
+  check("unlink_cut_old", bad == 0 && tries > 8, why[0] ? why : "no cuts tried");
+}
+
+/* m5 + m6 */
+static void t_job_guards(int k) {
+  FuseResult r; FuStatus st; FuseJob j; unsigned long w; uint32_t len; int i; bool ok = true;
+  if (!mk_card(k)) return;
+  j = mk_job(); j.pat = NULL;
+  st = run_job(&j, &r);
+  check("pat_null_not_cleared", st == FU_OK && !r.pat_cleared && file_is_image(OUT), "a NULL pat path must not report cleared");
+  if (!mk_card(k) || !put_file(APP_PATH, g_app, APP_LEN)) return;
+  w = rd_writes;
+  for (i = 0; i < 6; i++) {
+    j = mk_job();
+    if (i == 0) j.tmp = OUT;
+    else if (i == 1) j.tmp = APP_PATH;
+    else if (i == 2) j.tmp = "/POKELINKSIM/PokeLinkSim.GBA";        /* case-blind alias of out */
+    else if (i == 3) j.pat = OUT;
+    else if (i == 4) j.pat = APP_PATH;
+    else j.pat = TMP;
+    st = run_job(&j, &r);
+    if (st != FU_PLAN || rd_writes != w) ok = false;
+  }
+  check("job_alias_refused", ok && file_crc(APP_PATH, &len) == crc32_update(0, g_app, APP_LEN) && len == APP_LEN && !exists(OUT),
+        "an aliasing job was run or wrote to the card");
 }
 
 static void t_reopen_family(int k) {
@@ -821,7 +913,7 @@ int main(void) {
   for (k = 0; k < 2; k++) {
     clear_hooks();
     t_happy(k); t_io_fail(k); t_lie(k); t_balance(k); t_full(k); t_frag(k); t_cancel(k);
-    t_magic(k); t_swallowed(k); t_swap_fail(k); t_garbage_tail(k); t_stale_chain(k); t_reopen_family(k); t_shared(k); t_scratch_rom(k); t_pat(k);
+    t_magic(k); t_swallowed(k); t_swap_fail(k); t_garbage_tail(k); t_stale_chain(k); t_sample_flip(k); t_expand_cut(k); t_unlink_cut_old(k); t_job_guards(k); t_reopen_family(k); t_shared(k); t_scratch_rom(k); t_pat(k);
     t_hints(k); t_outguard(k); t_outdir(k); t_free(k);
   }
   printf("CASES %d/%d\n", g_pass, g_total);

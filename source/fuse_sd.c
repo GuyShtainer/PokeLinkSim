@@ -184,6 +184,10 @@ static bool job_ok(const FuseJob* j) {
   const FusePlan* p;
   if (!j || !j->plan || !j->app || !j->rom || !j->fs || !j->reopen) return false;
   if (!j->app_path || !j->tmp || !j->out) return false;     /* tick and pat may be NULL */
+  /* m6: tmp is unlinked by step 1 and replaced by step 6; pat is unlinked by step 8. None may be
+   * the running app or the output (FAT is case-blind, so compare the way the card does). */
+  if (names_equal(j->tmp, j->out) || names_equal(j->tmp, j->app_path)) return false;
+  if (j->pat && (names_equal(j->pat, j->out) || names_equal(j->pat, j->app_path) || names_equal(j->pat, j->tmp))) return false;
   p = j->plan;
   if (p->rom_len != FUSE_ROM_BYTES || p->total > FUSE_LIMIT) return false;
   if (p->rom_off < p->app_len || p->rom_off % FUSE_ALIGN != 0u) return false;
@@ -420,7 +424,7 @@ static FuStatus stage_confirm(Ctx* c) {
 static void clear_pat(Ctx* c) {
 #ifndef FUSE_TEST_SKIP_PAT
   FRESULT fr;
-  if (!c->j->pat) { c->r->pat_cleared = true; return; }
+  if (!c->j->pat) { c->r->pat_cleared = false; return; }   /* m5: no path, nothing cleared */
   fr = f_unlink(c->j->pat);
   c->r->pat_cleared = (fr == FR_OK || fr == FR_NO_FILE || fr == FR_NO_PATH);
 #else

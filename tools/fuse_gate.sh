@@ -141,7 +141,7 @@ planted-red $1: RED ($2 FAIL) ok"
 PR_LINES=""
 planted EXPAND_SYNC balance_cut_1_fat32
 planted PAT pat_cleared_fat32
-planted OUT_GUARD out_is_app_fat32
+planted OUT_GUARD out_artless_kept_fat32
 
 STEP="done"
 echo "$HF_LINE"
