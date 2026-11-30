@@ -69,7 +69,7 @@ row source/rom_lz77.h      36  42 source/map_render.h    108 114
 
 # --- L2 summary-full: sprite reader + animation family table (whole-file ports) ---
 # --- F1 fuse: find_records (verbatim; the rest of fuse_rom.py is adapted)
-row tools/fuse_rom.py   70  78 tools/fuse_rom.py   76  84
+row tools/fuse_rom.py   71  79 tools/fuse_rom.py   76  84
 row source/mon_anim.c    2  31 source/mon_anim.c    1  30
 row source/mon_anim.h    2   9 source/mon_anim.h    1   8
 row source/rom_sprite.h  2 209 source/rom_sprite.h  1 208
@@ -88,7 +88,9 @@ row source/ui.c      380 396 source/ui.c     602 618
 row source/ui.c      398 477 source/ui.c     471 550
 row source/ui.c      479 564 source/ui.c     620 705
 # arrow cursor arrays: the weak attribute dropped and the two symbols renamed (definition lines only).
-row source/box_oam.c  112 150 source/art_fallbacks.c 270 308 '(arrow_cursor_pal|arrow_cursor_tiles|hand_oam_pal|hand_oam_cursor_tiles)\['
+row source/box_oam.c  153 191 source/art_fallbacks.c 270 308 '(arrow_cursor_pal|arrow_cursor_tiles|hand_oam_pal|hand_oam_cursor_tiles)\['
+# L7: the bounce pose of the hand, verbatim (weak attribute dropped, 4-byte alignment added on the definition line).
+row source/box_oam.c  193 226 source/art_fallbacks.c 345 378 '(hand_oam_bounce_tiles)\['
 
 eof source/rom_map.c 562; eof source/rom_map.h 348; eof source/rom_mon.c 329; eof source/rom_mon.h 174
 eof source/rom_wallpaper.c 335; eof source/rom_wallpaper.h 211; eof source/rom_hand.c 133; eof source/rom_hand.h 138
@@ -104,6 +106,9 @@ gap source/mon_anim.c 1; gap source/mon_anim.h 1; gap source/rom_sprite.c 1; gap
 gap source/rom_lz77.c 1 2 3 4 37 138 143 152 172
 gap source/ui_font.c 1; gap source/ui_font.h 1; gap source/ui_ascii.c 1; gap source/ui_ascii.h 1
 gap source/ui.c 299 303 304 378 379 397 478
+
+# L7: box_oam.c is DMA-free (CPU copies only; PokeDNA 2026-08-23 A/B).
+if grep -nE 'dma3_cpy|dma_cpy|DMA3|REG_DMA' "$HERE/source/box_oam.c"; then echo "FAIL source/box_oam.c uses DMA"; fail=1; fi
 
 echo "port_check: $rows rows, $([ $fail -eq 0 ] && echo clean || echo FAILED)"
 exit $fail

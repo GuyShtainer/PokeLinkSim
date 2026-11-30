@@ -53,12 +53,14 @@ static int put_file(const char* path, const uint8_t* buf, uint32_t len) {
   return fr == FR_OK && bw == len;
 }
 
-static int mount_fresh(void) {
-  rd_init(65536);                                   /* 32 MiB: FAT16 */
-  MKFS_PARM opt = { FM_FAT | FM_SFD, 2, 1, 0, 0 };
+static int mount_fmt(BYTE fmt) {
+  rd_init(65536);                                   /* 32 MiB: FAT16 (or exFAT) */
+  MKFS_PARM opt = { (BYTE)(fmt | FM_SFD), 2, 1, 0, 0 };
   if (f_mkfs("", &opt, g_mkfs_work, sizeof g_mkfs_work) != FR_OK) return 0;
   return f_mount(&g_fs, "", 1) == FR_OK;
 }
+
+static int mount_fresh(void) { return mount_fmt(FM_FAT); }
 
 static uint32_t crc_of(const char* path, uint32_t* len_out) {
   uint32_t n = 0;
@@ -101,8 +103,10 @@ static void run_n(int n, uint32_t gold_a, uint32_t gold_b) {
   uint32_t ga = crc_of("/a.sav", NULL), gb = crc_of("/b.sav", NULL);
   printf("n=%d crcA=0x%08X crcB=0x%08X dry_reads=%u commit_reads=%u rd_reads=%lu\n",
          n, ga, gb, (unsigned)dry, (unsigned)com, rd_reads - reads0);
-  CHECK(ga == gold_a, "n=%d A crc 0x%08X != golden 0x%08X", n, ga, gold_a);
-  CHECK(gb == gold_b, "n=%d B crc 0x%08X != golden 0x%08X", n, gb, gold_b);
+  if (!getenv("PLS_SF_CARD"))   /* PLS_SF_CARD=1: other input saves, only produce the outputs (mk_golden_card.sh) */
+    CHECK(ga == gold_a, "n=%d A crc 0x%08X != golden 0x%08X", n, ga, gold_a);
+  if (!getenv("PLS_SF_CARD"))
+    CHECK(gb == gold_b, "n=%d B crc 0x%08X != golden 0x%08X", n, gb, gold_b);
   CHECK(ga != ca0 && gb != cb0, "n=%d commit left a save unchanged", n);
   if (n == 6) {
     CHECK(dry == READS_DRY_N6, "n=6 dry-run sf_read_full calls %u != %u", (unsigned)dry, READS_DRY_N6);
@@ -138,6 +142,73 @@ static void run_dup(int side_b) {
   rd_free();
 }
 
+/* The same file under two spellings (FatFs resolves "." , a trailing dot on a folder or file name)
+ * must be refused by FILE IDENTITY before any read or write, in both entry points. */
+static void run_same(void) {
+  static const TradeLoc l1 = {TLOC_BOX,0,0,1};
+  static const TradeLoc l2[2] = { {TLOC_BOX,0,0,1}, {TLOC_BOX,0,0,2} };
+  static const char* const alias[3] = { "/saves/./X.sav", "/saves./X.sav", "/saves/X.sav." };
+  CHECK(mount_fresh(), "same: mount");
+  CHECK(f_mkdir("/saves") == FR_OK, "same: mkdir");
+  CHECK(put_file("/saves/X.sav", g_fix[0], g_fix_len[0]), "same: copy fixture");
+  uint32_t c0x = crc_of("/saves/X.sav", NULL);
+  for (int i = 0; i < 3; i++) {
+    for (int commit = 0; commit < 2; commit++) {
+      uint32_t c0 = g_sf_read_full_calls;
+      SfStatus st = sf_trade_multi(alias[i], l2, "/saves/X.sav", l2, 2, commit, true, g_work, NULL);
+      CHECK(st == SF_ERR_SAME, "same multi '%s' commit %d: status %d != SF_ERR_SAME", alias[i], commit, (int)st);
+      st = sf_trade(alias[i], &l1, "/saves/X.sav", &l1, commit, true, g_work, NULL);
+      CHECK(st == SF_ERR_SAME, "same single '%s' commit %d: status %d != SF_ERR_SAME", alias[i], commit, (int)st);
+      CHECK(g_sf_read_full_calls == c0, "same '%s': the guard read a save", alias[i]);
+    }
+    CHECK(crc_of("/saves/X.sav", NULL) == c0x, "same '%s': the file changed", alias[i]);
+    CHECK(!exists("/saves/X.sav.bak") && !exists("/saves/X.sav.tmp"), "same '%s': left a .bak/.tmp", alias[i]);
+  }
+  /* R4: two different EMPTY files (start cluster 0) and two missing paths are not "the same file". */
+  CHECK(put_file("/saves/E1.sav", g_fix[0], 0) && put_file("/saves/E2.sav", g_fix[0], 0), "same: empty files");
+  {
+    SfStatus st = sf_trade_multi("/saves/E1.sav", l2, "/saves/E2.sav", l2, 2, 0, true, g_work, NULL);
+    CHECK(st != SF_ERR_SAME, "same: two empty files refused as SAME");
+    st = sf_trade("/saves/E1.sav", &l1, "/saves/E2.sav", &l1, 0, true, g_work, NULL);
+    CHECK(st != SF_ERR_SAME, "same single: two empty files refused as SAME");
+    st = sf_trade_multi("/saves/NO1.sav", l2, "/saves/NO2.sav", l2, 2, 0, true, g_work, NULL);
+    CHECK(st != SF_ERR_SAME, "same: two missing paths refused as SAME");
+    st = sf_trade("/saves/NO1.sav", &l1, "/saves/NO2.sav", &l1, 0, true, g_work, NULL);
+    CHECK(st != SF_ERR_SAME, "same single: two missing paths refused as SAME");
+  }
+  f_mount(0, "", 0);
+  rd_free();
+}
+
+/* R1: sf_canon_dir returns the stored spelling for every alias, and refuses non-folders. */
+static void canon_case(const char* in, const char* want, const char* tag) {
+  char out[300];
+  bool ok = sf_canon_dir(in, out, sizeof out);
+  if (want) CHECK(ok && !strcmp(out, want), "canon[%s] '%s' -> '%s' (ok=%d), want '%s'", tag, in, ok ? out : "-", ok, want);
+  else CHECK(!ok, "canon[%s] '%s' accepted as '%s', want refusal", tag, in, out);
+}
+
+static void run_canon(BYTE fmt, const char* tag) {
+  CHECK(mount_fmt(fmt), "canon[%s]: mount", tag);
+  CHECK(f_mkdir("/saves") == FR_OK && f_mkdir("/Pokemon Saves Folder") == FR_OK, "canon[%s]: mkdir", tag);
+  CHECK(f_mkdir("/Pokemon Saves Folder/Sub Dir") == FR_OK, "canon[%s]: mkdir sub", tag);
+  CHECK(put_file("/saves/X.sav", g_fix[0], g_fix_len[0]), "canon[%s]: file", tag);
+  canon_case("/", "/", tag);
+  canon_case("/saves", "/saves", tag);
+  canon_case("/SAVES", "/saves", tag);
+  canon_case("//saves//", "/saves", tag);
+  canon_case("/pokemon saves folder/sub dir", "/Pokemon Saves Folder/Sub Dir", tag);
+  canon_case("/saves/.", NULL, tag);
+  canon_case("/saves.", NULL, tag);
+  canon_case("/saves/../saves", NULL, tag);
+  canon_case("/saves/X.sav", NULL, tag);          /* a file, not a folder */
+  canon_case("/nope", NULL, tag);
+  canon_case("/saves\\x", NULL, tag);
+  if (fmt == FM_FAT) canon_case("/POKEMO~1", "/Pokemon Saves Folder", tag);   /* exFAT has no 8.3 */
+  f_mount(0, "", 0);
+  rd_free();
+}
+
 int main(void) {
   const char* dir = getenv("PLS_FIXTURES");
   const char* req = getenv("PLS_SF_REQUIRE");
@@ -156,6 +227,9 @@ int main(void) {
   run_n(6, GOLDEN_N6_A, GOLDEN_N6_B);
   run_dup(0);
   run_dup(1);
+  run_same();
+  run_canon(FM_FAT, "fat");
+  run_canon(FM_EXFAT, "exfat");
   if (g_fail) { printf("host_sf: %d FAILED\n", g_fail); return 1; }
   printf("host_sf: all passed\n");
   return 0;

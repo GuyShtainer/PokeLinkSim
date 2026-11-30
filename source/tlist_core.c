@@ -172,6 +172,14 @@ void tl_evo_lines(uint16_t given_sp, uint16_t final_sp, const char* trainer,
   (void)put_str_n(l2, n, 31, label, room);
 }
 
+int tl_given_mismatch(const TradeList* l, const uint16_t givenA[], const uint16_t givenB[], int n) {
+  assert(l && givenA && givenB);
+  if (n != l->n || n < 1 || n > TL_MAX) return 0;
+  for (int i = 0; i < n; i++)
+    if (givenA[i] != l->p[i].sp[0] || givenB[i] != l->p[i].sp[1]) return i;
+  return -1;
+}
+
 /* ---- game label ---- */
 static char up(char c) { return (c >= 'a' && c <= 'z') ? (char)(c - 32) : c; }
 static bool has_ci(const char* s, const char* needle) {   /* needle is upper-case */
@@ -203,4 +211,17 @@ const char* tl_game_label(uint8_t tgame, const char* fname) {
     }
   }
   return trade_game_name((TradeGame)tgame);
+}
+
+/* 4-column game tag for list rows: tl_game_label's result, shortened. Same tags as the
+ * Gen-3 mix list (Emer/Ruby/Sapp/R/S) plus FRed/LGrn/FRLG. Never longer than 4 characters. */
+const char* tl_game_tag4(uint8_t tgame, const char* fname) {
+  static const struct { const char* label; const char* tag; } k_tags[] = {
+    { "Emerald", "Emer" }, { "FireRed", "FRed" }, { "LeafGreen", "LGrn" }, { "Ruby", "Ruby" },
+    { "Sapphire", "Sapp" }, { "FireRed/LeafGreen", "FRLG" }, { "Ruby/Sapphire", "R/S" },
+  };
+  const char* lab = tl_game_label(tgame, fname);
+  for (unsigned i = 0; i < sizeof k_tags / sizeof k_tags[0]; i++)
+    if (!strcmp(lab, k_tags[i].label)) return k_tags[i].tag;
+  return "?";
 }

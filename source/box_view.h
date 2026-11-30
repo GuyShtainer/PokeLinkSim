@@ -46,15 +46,20 @@ void boxview_panel(const PkMon* p, int icon_slot, const char* owner, int nchosen
 /* ---- PC-box trade picker chrome (adapted from PokeDNA pdna_box.c) ---- */
 
 /* Top tab row: PKMN DATA 0-76 (never focused) | PARTY 77-168 | DONE 169-239.
- * focus -1 none, 0 PARTY, 1 DONE; `ready` dims the DONE label until START is valid. */
+ * focus -1 none, 0 PARTY, 1 DONE; `ready` dims the DONE label until START is valid.
+ * done_label "" draws no DONE tab at all (the single-pick S3 has none). */
 void boxview_tabs(int focus, const char* done_label, bool ready);
 /* Just the DONE tab (redrawn after the party panel, which overlaps its left edge). */
 void boxview_tab_done(bool active, const char* done_label, bool ready);
 
-/* The trade picker's left panel (owner, checkered icon box, name, Lv + order, held item and,
+/* The trade picker's left panel (owner, checkered portrait box (ROM sprite, else the box icon), No., name,
+ * Lv + order, species, held item and,
  * on side 1, the pairing line). p NULL = "(empty)"; order 0 = not picked; pair_label may be NULL. */
 void boxview_trade_panel(const PkMon* p, int icon_slot, const char* owner, int order,
                          const char* pair_label);
+
+/* Drop the hovered-portrait cache and give the AB_PORTRAIT arena back (picker entry and exit). */
+void boxview_trade_forget(void);
 
 /* The A-menu popup, fixed at x138: title, n rows (dim when !enabled[i]), row `sel` highlighted. */
 void boxview_menu(const char* title, const char* const rows[], const bool enabled[], int n, int sel);

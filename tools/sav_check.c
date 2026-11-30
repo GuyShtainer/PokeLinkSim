@@ -52,9 +52,12 @@ static int check_slot(const uint8_t* save, int slot, TradeGame g) {
   return bad;
 }
 
+static int g_badeggs;   /* mons whose checksum failed / bad-egg flag set: any one fails the run */
+
 static void print_mon(const char* loc, const PkMon* m) {
-  printf("%s %u %08X L%u %s\n", loc, (unsigned)m->species, (unsigned)m->personality,
-         (unsigned)m->level, m->otName);
+  printf("%s %u %08X L%u %s%s\n", loc, (unsigned)m->species, (unsigned)m->personality,
+         (unsigned)m->level, m->otName, m->isBadEgg ? " BADEGG" : "");
+  if (m->isBadEgg) g_badeggs++;
 }
 
 int main(int argc, char** argv) {
@@ -115,5 +118,6 @@ int main(int argc, char** argv) {
       print_mon(loc, &box[s]);
     }
   }
-  return bad ? 1 : 0;
+  printf("badeggs %d\n", g_badeggs);
+  return (bad || g_badeggs) ? 1 : 0;
 }

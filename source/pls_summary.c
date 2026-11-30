@@ -435,6 +435,12 @@ static void portrait_redraw(const u16* spr, bool shiny, int wx, int sy, int dx, 
  * busy / the read fails; the caller then falls back to the icon. Costs the SD reads of one
  * rom_sprite_pic (+ its verify pass) and one palette read. */
 static RomSprite s_rs;                    /* IWRAM; s_rs.ok = 0 until opened for this visit */
+static const u16* portrait_fetch(const PkMon* p, bool back);
+const u16* pls_portrait_fetch(const PkMon* p, bool back) { return portrait_fetch(p, back); }
+void pls_portrait_release(void) {
+  if (artbuf_holder() == AB_PORTRAIT) artbuf_give(AB_PORTRAIT);
+  s_rs.ok = 0;                            /* the next visit re-opens against the then-current ROM */
+}
 static const u16* portrait_fetch(const PkMon* p, bool back) {
   assert(p != NULL);
   assert(ARTBUF_BYTES >= ROM_SPRITE_BUF_BYTES);

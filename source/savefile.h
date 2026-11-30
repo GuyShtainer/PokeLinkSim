@@ -22,10 +22,14 @@ typedef enum {
   SF_ERR_PARSE,    /* save did not validate                          */
   SF_ERR_RENAME,   /* final rename failed (temp left for recovery)   */
   SF_ERR_LAYOUT,   /* internal: bad offsets / sector math            */
-  SF_ERR_DUP       /* a location repeated within one side's list     */
+  SF_ERR_DUP,      /* a location repeated within one side's list     */
+  SF_ERR_SAME      /* both paths name one file (same start cluster)   */
 } SfStatus;
 
 const char* sf_status_str(SfStatus s);
+
+/* Canonical (stored-name) spelling of a folder path; false when it is not a plain existing folder. */
+bool sf_canon_dir(const char* in, char* out, unsigned outsz);
 
 #ifdef TP_HOST
 /* Host-only counter: how many times sf_read_full ran (read-budget tests). */
@@ -40,6 +44,8 @@ SfStatus sf_read_full(const char* path, uint8_t* buf, uint32_t cap,
  * if earlier ones exist (never overwrites an existing backup), then verifies
  * the copy byte-for-byte. The chosen path is written to out_bak. */
 SfStatus sf_backup(const char* src_path, char* out_bak, unsigned out_bak_cap);
+/* Count of verified .bak files written (incremented only after the byte-compare passes). */
+extern uint32_t g_sf_bak_made;
 
 /* Write buf(len) to path safely:
  *   write "<path>.tmp" -> re-read & byte-compare to buf -> unlink(path)

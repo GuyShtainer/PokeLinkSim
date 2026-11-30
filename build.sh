@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build PokeLinkSim.gba using the official devkitPro devkitARM Docker image.
+# Build PokeLinkSim-artless.gba using the official devkitPro devkitARM Docker image.
 # Requires only Docker. The image already contains devkitARM + libtonc.
 #
 set -euo pipefail
@@ -14,6 +14,6 @@ docker run --rm \
   bash -c 'cd /project && make rebuild STAMP=0'
 
 # the container may lack Python: stamp on the host (same step the Makefile runs)
-python3 -I tools/stamp_app_crc.py PokeLinkSim.gba
+python3 -I tools/stamp_app_crc.py PokeLinkSim-artless.gba
 
-echo ">> Done. Output: $(pwd)/PokeLinkSim.gba"
+echo ">> Done. Output: $(pwd)/PokeLinkSim-artless.gba"

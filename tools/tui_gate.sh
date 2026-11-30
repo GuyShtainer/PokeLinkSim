@@ -42,10 +42,11 @@ step() { STEP="$1"; echo "=== $1"; }
 
 # 2. sav_check
 step "build sav_check"
-if [ ! -x tools/sav_check ]; then
-  cc -O1 -Isource -DTP_HOST tools/sav_check.c source/gen3_save.c source/gen3_mon.c source/gen3_box.c \
-    source/trade.c source/data_tables.c source/gen3_names.c -o tools/sav_check
-fi
+# always rebuilt into $TMPD: the binary also links gen3_mon/gen3_box/trade, so an mtime test on
+# sav_check.c alone could run a stale one. tools/sav_check (used by mk_card/chains) is refreshed from it.
+cc -O1 -Isource -DTP_HOST tools/sav_check.c source/gen3_save.c source/gen3_mon.c source/gen3_box.c \
+  source/trade.c source/data_tables.c source/gen3_names.c -o "$TMPD/bin/sav_check"
+cp "$TMPD/bin/sav_check" tools/sav_check
 
 # 3. host tests: compiled from the worktree, run with the main checkout's tests/ as cwd
 # (they open fixtures/... relative to it). A test whose .c is not in the tree yet is skipped.
@@ -60,6 +61,7 @@ host() { # host NAME EXTRA_CFLAGS sources...   (NAME_test.c lives in tests/)
       host_tlist)     mod=tlist_core.c ;;
       host_tanim)     mod=trade_anim.c ;;
       host_romsprite) mod=rom_sprite.c ;;
+      host_borrow)    mod=app_borrow.c ;;
       *) echo "tests/${name}_test.c is missing"; return 1 ;;
     esac
     if [ -f "$S/$mod" ]; then echo "source/$mod exists but tests/${name}_test.c does not"; return 1; fi
@@ -76,10 +78,12 @@ host host "" $GEN $S/record_mix.c $S/team_prefs.c
 host host_tpick "" $S/tpick_core.c $GEN $S/record_mix.c
 host host_tlist "" $S/tlist_core.c $GEN
 host host_tanim "" $S/trade_anim.c
+host host_cut "-Wall -Wextra" $S/textcut.c
 host host_romart "" $S/rom_map.c $S/rom_lz77.c $S/rom_mon.c $S/rom_wallpaper.c $S/rom_hand.c
 host host_romsprite "" $S/rom_sprite.c $S/rom_lz77.c $S/rom_map.c $S/rom_mon.c
 host host_artbuf "-Wall" $S/artbuf.c
 host host_nav "-Wall" $S/pls_nav.c
+host host_borrow "-Wall" $S/app_borrow.c
 }
 step "host sf (PLS_SF_REQUIRE=1)"
 PLS_SF_REQUIRE=1 sh tools/build_sf_host.sh
@@ -102,7 +106,7 @@ ewram_gate() { # ewram_gate ELF
   arm-none-eabi-size "$1" | tail -1
   [ "$free" -ge 1024 ] || { echo "EWRAM free $free < 1024"; return 1; }
 }
-step "EWRAM free >= 1024 (stock)";  ewram_gate PokeLinkSim.elf
+step "EWRAM free >= 1024 (stock)";  ewram_gate PokeLinkSim-artless.elf
 step "EWRAM free >= 1024 (turbo)";  ewram_gate PokeLinkSim-Turbo.elf
 
 # 5. port check
@@ -122,6 +126,21 @@ if grep -q '^static SfStatus trade_core_call(' source/main.c; then
   awk '/^static SfStatus trade_core_call\(/{f=1} /sf_trade_multi\(|sf_trade\(/{a++; if(f)o++} f&&/^}/{f=0} END{exit !(a>=1&&a==o)}' source/main.c
 else echo "skip: trade_core_call not in main.c yet"; fi
 
+step "gate 2: load_path callers are exactly the known set (stale-g_save closure)"
+if grep -q '^static bool tf_ensure_side(' source/main.c; then
+  got="$(awk '/^[A-Za-z_].*\) \{$/{fn=$0; sub(/\(.*/,"",fn); n=split(fn,w," "); fn=w[n]; sub(/^\*/,"",fn)} /load_path\(/{print fn}' source/main.c | sort | tr '\n' ' ')"
+  want="backup_rolling browse_scan_kind ensure_loaded load_path setup_save tf_ensure_side "
+  echo "load_path callers: $got"
+  [ "$got" = "$want" ] || { echo "unexpected load_path caller set (want: $want)"; false; }
+  # L5b review M3: the awk above attributes a call to the last one-line function header, so a call
+  # inside a multi-line-signature function slips by; the raw counts below cannot be sidestepped.
+  # 6 = the definition + 5 callers at 8ce5dee; 4 = the declaration + clears in load_path, trade_core_call, run_trade_flow.
+  n_lp="$(grep -c 'load_path(' source/main.c)"
+  [ "$n_lp" -eq 6 ] || { echo "load_path( count is $n_lp, expected 6 (re-derive after a reviewed lane)"; false; }
+  n_gl="$(grep -cE '^(static int |[[:space:]]+)g_loaded_side = -1;' source/main.c)"
+  [ "$n_gl" -eq 4 ] || { echo "'g_loaded_side = -1;' count is $n_gl, expected 4"; false; }
+else echo "skip: tf_ensure_side not in main.c yet"; fi
+
 # 7. cards + the baseline chain
 step "cards"
 for c in card card-evo card-rom; do
@@ -132,6 +151,19 @@ rm -rf "/tmp/gate-tui-$LANE-baseline"
 "$PY" tools/pls_trade_chain.py --rom PokeLinkSim-vsd.gba --out "/tmp/gate-tui-$LANE-baseline" --baseline | tail -8
 step "baseline FireRed.sav == golden-sf/n1_B.sav (byte-exact)"
 cmp "/tmp/gate-tui-$LANE-baseline/saves_FireRed.sav.post.sav" "$HOME/.cache/pokelinksim-vsd/golden-sf/n1_B.sav"
+step "baseline Emerald.sav == golden-card/n1_A.sav (byte-exact, the A side)"
+[ -f "$HOME/.cache/pokelinksim-vsd/golden-card/n1_A.sav" ] || sh tools/mk_golden_card.sh >/dev/null
+echo "919579654d379c1a0888c380179e09ba8789905d82fabe024938e447e9f59366  $HOME/.cache/pokelinksim-vsd/golden-card/n1_A.sav" | shasum -a 256 -c -
+cmp "/tmp/gate-tui-$LANE-baseline/saves_Emerald.sav.post.sav" "$HOME/.cache/pokelinksim-vsd/golden-card/n1_A.sav"
+
+# 7b. ROM pose-swap path (L7 review F1): the probe image on card-rom, S3 box 5 (30 icons).
+# Asserts A1 30 cached, A2 every swap return inside vblank (>= 160), A3 the pump drains 30/30 one frame
+# after a pose flip, A4 a canary poke zeroes s_cache. A missing card-rom or ROM is a red, not a skip.
+step "probe build (PLS_SWAP_PROBE)"
+make VSD=1 BUILD=build-probe PROJ=PokeLinkSim-probe EXTRA_DEFS=-DPLS_SWAP_PROBE all 2>&1 | tail -1
+step "ROM pose-swap probe (A1-A6 on card-rom)"
+rm -rf "/tmp/gate-tui-$LANE-probe"
+"$PY" tools/swap_probe.py --rom PokeLinkSim-probe.gba --out "/tmp/gate-tui-$LANE-probe"
 
 # 8. stack (rebuilds build/ and build_turbo/ with the call-graph flags; no -j: *.su races)
 stack() { # stack ELF BUILD_DIR MAKE_TARGET
@@ -147,7 +179,7 @@ stack() { # stack ELF BUILD_DIR MAKE_TARGET
   [ $((worst + 2048)) -le "$gap" ]
 }
 if [ "$STACK" = 1 ]; then
-  stack PokeLinkSim.elf build rebuild
+  stack PokeLinkSim-artless.elf build rebuild
   stack PokeLinkSim-Turbo.elf build_turbo turbo-rebuild
 fi
 STEP="done"

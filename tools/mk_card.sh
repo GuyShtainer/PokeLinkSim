@@ -5,7 +5,11 @@
 #   card.img      /pokelinksim, /saves (Emerald FireRed Ruby), /saves2 (LeafGreen)
 #   card-evo.img  card.img with Emerald box1.0 = Kadabra and FireRed box1.1 = Machoke
 #   card-rom.img  card.img plus /roms/Emerald.gba and art_rom=/roms/Emerald.gba
+#   card-noanim.img  card.img with anim=0
+#   MK_CARD_FUSE=1 also: card-rom-<G>.img / card-rom-<G>-noanim.img for the 5 games (32 MB each;
+#                 /roms/<G>.gba, art_rom=/roms/<G>.gba; all 5 ROMs required, else exit 1)
 #   golden-sf/    the host_sf n=1/3/6 outputs (needs $PLS_FIXTURES)
+#   golden-card/ the same on the card's own Emerald.sav + FireRed.sav (tools/mk_golden_card.sh)
 # Saves are COPIED from $PLS_ROM_DIR, never modified there. Directory order inside every
 # image is name-sorted (tools/host_walk.c) and every file has the ramdisk's fixed
 # timestamp, so the app's newest-first stable sort keeps that order. Idempotent: every
@@ -26,6 +30,13 @@ if [ ! -x "$VI" ] || [ "$ROOT/tools/vsd_img.c" -nt "$VI" ] || [ "$ROOT/tools/hos
   sh "$ROOT/tools/build_vsd_host.sh" >/dev/null
 fi
 if ! "$VI" 2>&1 | grep -q ' ls IMG'; then echo "mk_card: $VI lacks the ls subcommand" >&2; exit 1; fi
+
+GAMES5="Emerald Ruby Sapphire FireRed LeafGreen"
+if [ "${MK_CARD_FUSE:-0}" = 1 ]; then
+  for g in $GAMES5; do
+    [ -f "$ROM_DIR/$g.gba" ] || { echo "mk_card: MK_CARD_FUSE=1 needs $ROM_DIR/$g.gba" >&2; exit 1; }
+  done
+fi
 
 mkdir -p "$CACHE"
 WORK="$CACHE/work"
@@ -51,9 +62,28 @@ mkdir -p "$WORK/tpl-rom/roms"
 cp "$ROM_DIR/Emerald.gba" "$WORK/tpl-rom/roms/"
 printf 'last_dir=/saves\nart_rom=/roms/Emerald.gba\n' > "$WORK/tpl-rom/pokelinksim/settings.ini"
 
+# card-noanim: card with the animations off.
+cp -R "$WORK/tpl" "$WORK/tpl-noanim"
+printf 'last_dir=/saves\nanim=0\n' > "$WORK/tpl-noanim/pokelinksim/settings.ini"
+
 "$VI" mkimg "$CACHE/card.img" "$SIZE_MB" "$WORK/tpl" pokelinksim
+"$VI" mkimg "$CACHE/card-noanim.img" "$SIZE_MB" "$WORK/tpl-noanim" pokelinksim
 "$VI" mkimg "$CACHE/card-evo.img" "$SIZE_MB" "$WORK/tpl-evo" pokelinksim
 "$VI" mkimg "$CACHE/card-rom.img" "$SIZE_MB" "$WORK/tpl-rom" pokelinksim
+# card-rom-<G>[-noanim]: the fuse proofs' SD-side cards, one per game (art ROM = that game).
+if [ "${MK_CARD_FUSE:-0}" = 1 ]; then
+  for g in $GAMES5; do
+    for sfx in "" "-noanim"; do
+      d="$WORK/tpl-rom-$g$sfx"
+      cp -R "$WORK/tpl" "$d"
+      mkdir -p "$d/roms"
+      cp "$ROM_DIR/$g.gba" "$d/roms/"
+      printf 'last_dir=/saves\nart_rom=/roms/%s.gba\n' "$g" > "$d/pokelinksim/settings.ini"
+      [ -n "$sfx" ] && printf 'anim=0\n' >> "$d/pokelinksim/settings.ini"
+      "$VI" mkimg "$CACHE/card-rom-$g$sfx.img" 32 "$d" pokelinksim
+    done
+  done
+fi
 rm -rf "${WORK:?}"
 
 # The golden n=1/3/6 outputs of host_sf (when the fixtures are around).
@@ -67,7 +97,9 @@ else
   echo "mk_card: no fixtures in $FIX, golden-sf not refreshed"
 fi
 
-for c in card card-evo card-rom; do
+sh "$ROOT/tools/mk_golden_card.sh"   # golden-card/: the same trade on the card's own saves
+
+for c in card card-evo card-rom card-noanim; do
   echo "== $c.img sha256 $(shasum -a 256 "$CACHE/$c.img" | cut -d' ' -f1)"
   for d in / /saves /saves2; do
     echo "-- $c ls $d"

@@ -50,9 +50,19 @@ void  tl_confirm_label(const TradeList* l, int i, char out[32]);
 void  tl_evo_lines(uint16_t given_sp, uint16_t final_sp, const char* trainer,
                    const char* label, int saveno, char l1[31], char l2[31]);
 
+/* S5 guard (plan 1c b): compares the species the dry-run says each save GIVES (file truth) with
+ * the list's. Returns the first row whose givenA != sp[0] or givenB != sp[1], or -1 when all n
+ * rows agree; n != l->n counts as a mismatch at row 0. A mismatch means a save changed under the
+ * list: the confirm screen must abort and clear the list, never trade from it. */
+int   tl_given_mismatch(const TradeList* l, const uint16_t givenA[], const uint16_t givenB[], int n);
+
 /* Game label for S1/S2/S5/S7: a case-insensitive filename hint (FIRE/BPRE FireRed,
  * LEAF/BPGE LeafGreen, RUBY/AXVE Ruby, SAPP/AXPE Sapphire, EMER/BPEE Emerald) used only
  * when it agrees with `tgame`; otherwise trade_game_name(tgame). fname may be NULL. */
 const char* tl_game_label(uint8_t tgame, const char* fname);
+
+/* The same label as a 4-character list tag: Emer FRed LGrn Ruby Sapp, and FRLG / R/S when the
+ * file name gives no hint; "?" for an unknown game. */
+const char* tl_game_tag4(uint8_t tgame, const char* fname);
 
 #endif /* TLIST_CORE_H */

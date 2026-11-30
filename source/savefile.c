@@ -40,6 +40,7 @@ const char* sf_status_str(SfStatus s) {
     case SF_ERR_RENAME: return "rename failed";
     case SF_ERR_LAYOUT: return "layout error";
     case SF_ERR_DUP:    return "duplicate location";
+    case SF_ERR_SAME:   return "same save file";
     default:            return "?";
   }
 }
@@ -115,6 +116,8 @@ static bool file_exists(const char* path) {
   return f_stat(path, &fno) == FR_OK;
 }
 
+uint32_t g_sf_bak_made;   /* verified .bak copies written since boot (the trade failure text reads it) */
+
 SfStatus sf_backup(const char* src_path, char* out_bak, unsigned out_bak_cap) {
   char bak[SF_PATH_MAX];
   bool chosen = false;
@@ -143,6 +146,7 @@ SfStatus sf_backup(const char* src_path, char* out_bak, unsigned out_bak_cap) {
     strncpy(out_bak, bak, out_bak_cap - 1);
     out_bak[out_bak_cap - 1] = 0;
   }
+  g_sf_bak_made++;
   log_line("backup OK -> %s", bak);
   return SF_OK;
 }
@@ -643,6 +647,20 @@ static bool trade_locs_have_dup(const TradeLoc locs[], int n) {
 
 static int loc_tag(const TradeLoc* loc) { return loc->kind == TLOC_BOX ? 100 + loc->box : loc->pslot; }
 
+/* File identity, not spelling: FatFs resolves ".", "..", trailing dots/spaces, 8.3 aliases and
+ * non-ASCII case, so two different path strings can name one file. Same start cluster = same
+ * file. Transient open (never under sf_backup); 0 when the file cannot be opened. */
+__attribute__((noinline)) static uint32_t sf_start_cluster(const char* p) {
+  FIL f; uint32_t c = 0;
+  if (f_open(&f, p, FA_READ) == FR_OK) { c = (uint32_t)f.obj.sclust; (void)f_close(&f); }
+  return c;
+}
+
+static bool sf_same_file(const char* a, const char* b) {
+  uint32_t ca = sf_start_cluster(a);
+  return ca != 0 && ca == sf_start_cluster(b);
+}
+
 SfStatus sf_trade(const char* pathA, const TradeLoc* locA,
                   const char* pathB, const TradeLoc* locB,
                   bool commit, bool make_backup, uint8_t* work, TradeResult* out) {
@@ -651,6 +669,7 @@ SfStatus sf_trade(const char* pathA, const TradeLoc* locA,
   TradeGame gA, gB; uint16_t givenA, givenB;
   SfStatus st;
 
+  if (sf_same_file(pathA, pathB)) { log_line("trade: both paths are one file"); return SF_ERR_SAME; }
   st = trade_extract_loc(pathA, locA, work, monA, &tailA, &gA, &givenA);
   if (st != SF_OK) { log_line("trade: extract A failed (%s)", sf_status_str(st)); return st; }
   st = trade_extract_loc(pathB, locB, work, monB, &tailB, &gB, &givenB);
@@ -743,6 +762,7 @@ SfStatus sf_trade_multi(const char* pathA, const TradeLoc locsA[],
     log_line("trade multi: duplicate location in a list");
     return SF_ERR_DUP;
   }
+  if (sf_same_file(pathA, pathB)) { log_line("trade multi: both paths are one file"); return SF_ERR_SAME; }
 
   /* Extract EVERY giveable mon from BOTH saves first (from un-touched inputs):
    * one read + parse per save, then n core reads. */
@@ -776,4 +796,59 @@ SfStatus sf_trade_multi(const char* pathA, const TradeLoc locsA[],
   if (st != SF_OK) { log_line("trade multi: B write failed AFTER A committed (A has .bak)"); return st; }
   log_line("trade multi: COMMIT OK - both saves updated (%d pairs)", n);
   return SF_OK;
+}
+
+/* ---- folder canonicalisation (host-tested; main.c restores the last folder through it) ---- */
+static int sf_ci_eq(const char* a, const char* b) {
+  for (; *a && *b; a++, b++) {
+    int x = (unsigned char)*a, y = (unsigned char)*b;
+    if (x >= 'A' && x <= 'Z') x += 32;
+    if (y >= 'A' && y <= 'Z') y += 32;
+    if (x != y) return 0;
+  }
+  return *a == *b;
+}
+
+/* Finds the directory entry of `parent` named `comp` (long name or 8.3 alias, ASCII case-fold) and
+ * copies its STORED long name to `stored`. f_stat cannot be trusted for this on FAT: it echoes the
+ * search spelling when the entry has an LFN. */
+__attribute__((noinline)) static bool sf_find_dir_entry(const char* parent, const char* comp,
+                                                        char* stored, unsigned storedsz) {
+  DIR d; FILINFO fi; bool hit = false;
+  assert(parent && comp && stored && storedsz > 1);
+  if (f_opendir(&d, parent) != FR_OK) return false;
+  while (f_readdir(&d, &fi) == FR_OK && fi.fname[0]) {
+    if (!(fi.fattrib & AM_DIR)) continue;
+    if (sf_ci_eq(fi.fname, comp) || (fi.altname[0] && sf_ci_eq(fi.altname, comp))) { hit = true; break; }
+  }
+  f_closedir(&d);
+  if (!hit || strlen(fi.fname) >= storedsz) return false;
+  strcpy(stored, fi.fname);
+  return true;
+}
+
+/* Rebuilds `in` from the card's own stored names so "/saves/.", "/saves." or "/POKEMO~1" can never
+ * alias one folder under two spellings. false for ".", "..", backslashes, trailing dot/space parts,
+ * missing or non-folder parts, names whose case differs beyond ASCII, or an overlong result. */
+bool sf_canon_dir(const char* in, char* out, unsigned outsz) {
+  char comp[256], stored[256];
+  unsigned ol = 1;
+  assert(in && out && outsz > 2);
+  out[0] = '/'; out[1] = 0;
+  for (const char* p = in; *p; ) {
+    while (*p == '/') p++;
+    if (!*p) break;
+    unsigned n = 0;
+    while (p[n] && p[n] != '/') n++;
+    if (n >= sizeof comp) return false;
+    memcpy(comp, p, n); comp[n] = 0; p += n;
+    if (!strcmp(comp, ".") || !strcmp(comp, "..") || strchr(comp, '\\') ||
+        comp[n - 1] == '.' || comp[n - 1] == ' ') return false;
+    if (!sf_find_dir_entry(out, comp, stored, sizeof stored)) return false;
+    unsigned sl = (unsigned)strlen(stored);
+    if (ol + (ol > 1 ? 1u : 0u) + sl + 1 > outsz) return false;
+    if (ol > 1) out[ol++] = '/';
+    memcpy(out + ol, stored, sl + 1); ol += sl;
+  }
+  return true;
 }
