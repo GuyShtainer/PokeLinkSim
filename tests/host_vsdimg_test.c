@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>   /* mkdtemp (macOS declares it here) */
 
 #include "vsd_img.h"
 #include "crc32.h"
