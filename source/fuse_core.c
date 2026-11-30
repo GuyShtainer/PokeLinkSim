@@ -112,6 +112,7 @@ FcStatus fuse_plan(const uint8_t magic[8], uint32_t app_len, uint32_t rec_off,
 #ifndef MUT_STAMP
   if (rd32(rec_now + 16) != app_len || rd32(rec_now + 20) != app_crc_seen) return FC_BAD_APP;
 #else
+  (void)app_crc_seen;
   if (rd32(rec_now + 16) != app_len) return FC_BAD_APP;     /* planted-red: no CRC compare */
 #endif
   if (rom_len != FUSE_ROM_BYTES) return FC_WRONG_SIZE;
