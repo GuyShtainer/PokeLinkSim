@@ -718,6 +718,28 @@ static void t_outguard(int k) {
   check("out_ok_absent", fuse_sd_out_ok("/gba/NoSuch.gba", APP_PATH, &ex) && !ex, "absent out is fine and reported absent");
 }
 
+/* M2: a folder named PokeLinkSim.gba is never replaced, empty or not, and nothing big is written. */
+static void t_outdir(int k) {
+  int full; bool ex = false;
+  for (full = 0; full < 2; full++) {
+    FuseResult r; FuStatus st; char nm[40]; unsigned long w; DWORD fs0; char l0[4096], l1[4096];
+    if (!mk_card(k)) return;
+    if (f_mkdir(OUT) != FR_OK || (full && !put_file(OUT "/keep.txt", (const uint8_t*)"mine", 4))) {
+      report("out_dir_setup", k, "setup"); return;
+    }
+    fs0 = free_scan(); listing(l0, sizeof l0); rd_snapshot(); w = rd_writes;
+    st = run(&r); listing(l1, sizeof l1);
+    snprintf(nm, sizeof nm, full ? "out_is_dir_kept_full" : "out_is_dir_kept_empty");
+    {
+      FILINFO fi; bool dir = f_stat(OUT, &fi) == FR_OK && (fi.fattrib & AM_DIR);
+      bool keep = !full || exists(OUT "/keep.txt");
+      check(nm, st == FU_OUT_KEEP && dir && keep && !exists(TMP) && rd_writes == w && rd_changed(g_chg, SECTORS) == 0u &&
+            free_scan() == fs0 && strcmp(l0, l1) == 0 && !fuse_sd_out_ok(OUT, APP_PATH, &ex) && ex,
+            "a folder named like the output was replaced, or 17 MiB was written");
+    }
+  }
+}
+
 static void t_free(int k) {
   uint32_t kib = 0;
   if (!mk_card(k)) return;
@@ -733,7 +755,7 @@ int main(void) {
     clear_hooks();
     t_happy(k); t_io_fail(k); t_lie(k); t_balance(k); t_full(k); t_frag(k); t_cancel(k);
     t_magic(k); t_swallowed(k); t_swap_fail(k); t_reopen_family(k); t_shared(k); t_scratch_rom(k); t_pat(k);
-    t_hints(k); t_outguard(k); t_free(k);
+    t_hints(k); t_outguard(k); t_outdir(k); t_free(k);
   }
   printf("CASES %d/%d\n", g_pass, g_total);
   return g_fail ? 1 : 0;

@@ -109,8 +109,15 @@ static bool fused_shaped(FIL* fp) {
 /* FU_OK: out may be written (absent, or an earlier fused copy). FU_OUT_KEEP: it is the
  * running file or something else that is not a fused PokeLinkSim. FU_IO: card error. */
 static FuStatus out_check(FIL* fp, const char* out, const char* app_path, bool* exists) {
-  FRESULT fr = f_open(fp, out, FA_READ);
+  FILINFO fi;
+  FRESULT fr = f_stat(out, &fi);
   FuStatus st = FU_OK;
+  *exists = false;
+  /* a folder named like the output: f_open reports FR_NO_FILE for it, so it would pass as absent
+   * and step 6 would delete an empty one (M2). It is somebody's folder: keep it. */
+  if (fr == FR_OK && (fi.fattrib & AM_DIR)) { *exists = true; return FU_OUT_KEEP; }
+  if (fr != FR_OK && !missing(fr)) return FU_IO;
+  fr = f_open(fp, out, FA_READ);
   *exists = (fr == FR_OK);
   if (fr != FR_OK && !missing(fr)) return FU_IO;
   if (names_equal(out, app_path)) st = FU_OUT_KEEP;
