@@ -2602,6 +2602,7 @@ static FATFS*  s_fs = NULL;              /* set right after the stock main's f_m
 static int8_t  s_fuse_ok = -1;           /* fuse_app_ok cache for the whole boot: -1 unknown, 0 bad, 1 ok */
 static u32     s_fuse_crc = 0;           /* the CRC fuse_app_ok computed over [0, app_len) */
 static volatile uint16_t s_fuse_refused; /* 0, or FT_BOX_RENAME/CANT + 1: the case-5/6 box fuse_locate showed */
+static volatile uint32_t s_fuse_uvold;   /* 0 none, 1 Unverified drew "Old file may be gone.", 2 drew the plain line */
 static volatile uint16_t s_fuse_done;    /* 0 idle, 1 running, 2 finished: the emulator chains wait on it */
 static FuseResult s_fuse_res;            /* the last fuse result (E2 peeks it by symbol) */
 
@@ -3099,7 +3100,9 @@ static void fuse_draw_unverified(const FuseResult* r, bool old) {
   char l[FT_LINE_MAX];
   assert(bx->n == 4);
   fuse_body(0, UI_TEXT, bx->lines[0]);
-  fuse_body(1, old ? UI_WARN : UI_TEXT, old ? ft_uv_old_gone : bx->lines[1]);
+  const char* l1 = old ? ft_uv_old_gone : bx->lines[1];
+  s_fuse_uvold = (l1 == ft_uv_old_gone) ? 1u : 2u;
+  fuse_body(1, old ? UI_WARN : UI_TEXT, l1);
   fuse_body(2, UI_TEXT, bx->lines[2]);
   fuse_body(3, UI_TEXT, bx->lines[3]);
   if (r->why == UV_SAMPLE) ft_line_resample(l, r->fail_at);

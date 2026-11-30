@@ -203,13 +203,13 @@ def e3() -> tuple[int, int]:
     emerald = W / "old-emerald.gba"
     emerald.write_bytes(script_fuse("Emerald").read_bytes())
     img = card("e3e", "FireRed", "--pat", "--old", str(emerald))
-    rc, out = chain(img, RUN + f",!knob:lie_after={LIE_AFTER},A,w200," + DONE + ",@fuse_unverified," + PEEK, "e3-lie")
+    rc, out = chain(img, RUN + f",!knob:lie_after={LIE_AFTER},A,w200," + DONE + ",@fuse_unverified," + PEEK + ",peek32:s_fuse_uvold+0:uvo", "e3-lie")
     old_kept = cat(img, "/gba/PokeLinkSim.gba") == emerald.read_bytes()
     why = (peek(out, "st") >> 8) & 0xFF
     case("lie_after on the swap -> Unverified (why = fuse.tmp still there), fuse.tmp kept, .pat still listed",
          rc == 0 and (peek(out, "st") & 0xFF) == FU["UNVERIFIED"] and why == 2
          and "fuse.tmp" in ls(img, "/pokelinksim") and "PokeLinkSim.pat" in ls(img, "/PATCH")
-         and old_kept is False,
+         and old_kept is False and (peek(out, "uvo") & 0xFF) == 1,
          f"why={why} old_output_kept={old_kept} (the unlink landed, the rename lied: screen line 2 says 'Old file may be gone.')")
     drop(img)
     emerald.unlink(missing_ok=True)
