@@ -12,6 +12,8 @@ Steps (comma separated):
   hN:KEY      hold KEY for N frames, then release
   @name       save DIR/name.png
   !readfail   from now on every SD read fails        !readok  reads work again
+  %name       dump VRAM (96 KiB), OAM (1 KiB), palette (1 KiB) to DIR/name.{vram,oam,pal}
+  until:SYM>=VAL:MAXF   run one frame at a time until the u16 at symbol SYM is >= VAL (RunnerError after MAXF frames)
 Every step appends a line "idx step frames tx" to DIR/trace.txt (and stdout): a caption is a
 claim about pixels, so look at each PNG, not at this trace alone.
 
@@ -33,7 +35,11 @@ sys.path.insert(0, str(HERE))
 from vsd_run import Runner, RunnerError  # noqa: E402
 
 CARD_DIR = Path.home() / ".cache" / "pokelinksim-vsd"
-CARDS = ("card", "card-evo", "card-rom")
+GAMES = ("Emerald", "Ruby", "Sapphire", "FireRed", "LeafGreen")
+CARDS = (("card", "card-evo", "card-rom", "card-noanim")
+         + tuple(f"card-rom-{g}{sfx}" for g in GAMES for sfx in ("", "-noanim")))
+UNTIL_RE = re.compile(r"^until:([A-Za-z_]\w*)>=(\w+):(\d+)$")
+DUMP_REGIONS = (("vram", 0x06000000, 0x18000), ("oam", 0x07000000, 0x400), ("pal", 0x05000000, 0x400))
 # Files the app may rewrite in any run (folder changes persist last_dir).
 APP_FILES = ("/pokelinksim/log.txt", "/pokelinksim/settings.ini")
 HOLD_RE = re.compile(r"^h(\d+):(\S+)$")
@@ -47,6 +53,27 @@ BASELINE_STEPS = (
 )
 
 
+def dump_screen(runner: Runner, out: Path, name: str) -> None:
+    """Writes the raw VRAM / OAM / palette of the current frame to out/name.{vram,oam,pal}."""
+    raw = runner.core.memory.u16.raw_read
+    for ext, base, size in DUMP_REGIONS:
+        data = bytearray()
+        for a in range(base, base + size, 2):
+            data += (raw(a) & 0xFFFF).to_bytes(2, "little")
+        (out / f"{name}.{ext}").write_bytes(bytes(data))
+
+
+def run_until(runner: Runner, sym: str, val: int, maxf: int) -> None:
+    """Runs one frame at a time until the u16 at `sym` is >= val; RunnerError after maxf frames."""
+    addr = runner.symbol(sym)
+    for _ in range(maxf):
+        if (runner.core.memory.u16.raw_read(addr) & 0xFFFF) >= val:
+            return
+        runner.run(1)
+    if (runner.core.memory.u16.raw_read(addr) & 0xFFFF) < val:
+        raise RunnerError(f"until: {sym} never reached {val} in {maxf} frames")
+
+
 def run_steps(runner: Runner, steps: str, out: Path) -> list[str]:
     """Runs `steps` on `runner`, writing shots under `out`; returns the trace lines."""
     out.mkdir(parents=True, exist_ok=True)
@@ -54,8 +81,13 @@ def run_steps(runner: Runner, steps: str, out: Path) -> list[str]:
     for idx, step in enumerate(s for s in steps.split(",") if s):
         before_f, before_t = runner.frames, runner.counters["transactions"]
         hold = HOLD_RE.match(step)
+        until = UNTIL_RE.match(step)
         if step.startswith("@"):
             runner.shot(out / f"{step[1:]}.png")
+        elif step.startswith("%"):
+            dump_screen(runner, out, step[1:])
+        elif until:
+            run_until(runner, until.group(1), int(until.group(2), 0), int(until.group(3)))
         elif step == "!readfail":
             runner.server.image.fail_reads_after = 0
         elif step == "!readok":
@@ -214,6 +246,7 @@ def make_parser() -> argparse.ArgumentParser:
     ap.add_argument("--counters", action="store_true", help="print the final counters")
     ap.add_argument("--elf", type=Path)
     ap.add_argument("--baseline", action="store_true")
+    ap.add_argument("--smoke", action="store_true", help="self-test of the %%dump and until: tokens (CASE lines)")
     ap.add_argument("--sav-check", type=Path, default=HERE / "sav_check")
     ap.add_argument("--save-a", default="/saves/Emerald.sav")
     ap.add_argument("--save-b", default="/saves/FireRed.sav")
@@ -239,9 +272,34 @@ def resolve_image(args: argparse.Namespace) -> Path:
     return dst
 
 
+def smoke(args: argparse.Namespace) -> int:
+    """CASE lines for the %dump and until: tokens, on the title/menu screen; returns 0 if all pass."""
+    runner = Runner(args.rom, resolve_image(args), elf=args.elf)
+    run_steps(runner, "w240", args.out)
+    results: list[bool] = []
+    run_steps(runner, "%smoke_a,w30,%smoke_b", args.out)
+    same = all((args.out / f"smoke_a.{e}").read_bytes() == (args.out / f"smoke_b.{e}").read_bytes()
+               for e, _, _ in DUMP_REGIONS)
+    sizes = all((args.out / f"smoke_a.{e}").stat().st_size == n for e, _, n in DUMP_REGIONS)
+    print(f"CASE static dumps 30 frames apart byte-equal: {'ok' if same and sizes else 'FAIL'}")
+    results.append(same and sizes)
+    try:
+        run_steps(runner, "until:g_pls_stamp_salt>=1:20", args.out)
+        raised = False
+    except RunnerError:
+        raised = True
+    print(f"CASE until: on a symbol that never moves raises: {'ok' if raised else 'FAIL'}")
+    results.append(raised)
+    ok = sum(results)
+    print(f"CASES {ok}/{len(results)}")
+    return 0 if ok == len(results) else 1
+
+
 def main(argv: list[str]) -> int:
     """CLI entry point."""
     args = make_parser().parse_args(argv)
+    if args.smoke:
+        return smoke(args)
     if args.baseline:
         args.steps = BASELINE_STEPS
         args.card = args.card or (None if args.img else "card")
