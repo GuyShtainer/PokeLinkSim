@@ -60,6 +60,7 @@ host() { # host NAME EXTRA_CFLAGS sources...   (NAME_test.c lives in tests/)
       host_tlist)     mod=tlist_core.c ;;
       host_tanim)     mod=trade_anim.c ;;
       host_romsprite) mod=rom_sprite.c ;;
+      host_borrow)    mod=app_borrow.c ;;
       *) echo "tests/${name}_test.c is missing"; return 1 ;;
     esac
     if [ -f "$S/$mod" ]; then echo "source/$mod exists but tests/${name}_test.c does not"; return 1; fi
@@ -80,6 +81,7 @@ host host_romart "" $S/rom_map.c $S/rom_lz77.c $S/rom_mon.c $S/rom_wallpaper.c $
 host host_romsprite "" $S/rom_sprite.c $S/rom_lz77.c $S/rom_map.c $S/rom_mon.c
 host host_artbuf "-Wall" $S/artbuf.c
 host host_nav "-Wall" $S/pls_nav.c
+host host_borrow "-Wall" $S/app_borrow.c
 }
 step "host sf (PLS_SF_REQUIRE=1)"
 PLS_SF_REQUIRE=1 sh tools/build_sf_host.sh
