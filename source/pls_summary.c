@@ -374,8 +374,12 @@ static void render_card(const PkMon* p, int card, PortraitMode pm, const NavPos*
     case 7: card_condition(p);     break;
     default: card_ribbons(p);      break;
   }
-  ui_ptext(2, 153, UI_DIM, np->multi ? "L/R card   U/D mon   SELECT front/back   B back"
-                                      : "L/R card   SELECT front/back   B back");
+  {
+    const bool rom = romart_ctx() != NULL;     /* SELECT flips the ROM sprite: no ROM, no hint */
+    const char* ft = np->multi ? (rom ? "L/R card   U/D mon   SELECT front/back   B back" : "L/R card   U/D mon   B back")
+                               : (rom ? "L/R card   SELECT front/back   B back" : "L/R card   B back");
+    ui_ptext(2, 153, UI_DIM, ft);
+  }
 }
 
 /* ---- the animated 64x64 portrait ---------------------------------------------------------- */
