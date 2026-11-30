@@ -2,6 +2,7 @@
 #include <string.h>
 #include "ui_font.h"   /* our proportional 5x7 face (ported from PokeDNA) */
 #include "ui_ascii.h"  /* UTF-8 collapse shared by pnext() below */
+#include "data_tables.h"  /* pk_type_name for ui_type_chip */
 
 /* libtonc's RGB15() is an INLINE function, so it can't initialise a const table.
  * C15 is the same BGR555 pack as a constant expression (channels are disjoint
@@ -392,4 +393,172 @@ void ui_name_chip(int x, int y, int w, int h, u16 bg, u16 ink, const char* name)
   m3_frame(x, y, x + w - 1, y + h - 1, UI_BORDER);
   char t[12]; t[0] = 0; chip_label(t, name, w - 4);
   ui_ptext(x + 2, y + (h - 8) / 2 + 1, ink, t);
+}
+
+/* ---- TIGHT-SPACING variant (party names — see below) ---------------------
+ *
+ * A whole separate path, not a parameter on the functions above: every existing
+ * ui_ptext* caller (there are dozens) must keep drawing byte-identical output, so the
+ * shared PADV()-based functions above are untouched and this is additive.
+ *
+ * ONLY caller: party_draw_name_level (source/pdna_main.c), for BOTH the slot-1 box name
+ * and the five row names (2026-08-21 — through 2026-08-20 only the box branch used this;
+ * see PDNA_PTY_NAME_W's own comment in pdna_layout.h for the full history). Delta is
+ * capped at 1 (UI_PTEXT_TIGHT_DELTA, ui_font.h), proven to leave every one of the font's
+ * 96 glyphs touching-at-worst, never overlapping, so every real 9-glyph species name
+ * (SALAMENCE/METAGROSS/TYRANITAR/etc) fits both columns with real slack instead of
+ * clipping. A genuine 10-glyph name still does not fit either column at delta=1 and clips
+ * safely with a trailing '~' (ui_ptext_fit_tight's own overflow marker, same convention
+ * as the untight ui_ptext_fit) — an accepted residual, not chased with a higher delta.
+ *
+ * padv_tight() below is the only new arithmetic; ui_ptext_w_tight/ui_ptext_tight/
+ * ui_ptext_fit_tight are the exact same bodies as ui_ptext_w/ui_ptext/ui_ptext_fit with
+ * PADV replaced by padv_tight — see UI_PTEXT_TIGHT_DELTA's own comment (ui_font.h) for
+ * why this delta is capped at 1 and must never go higher. */
+static inline int padv_tight(unsigned c) {
+  int a = (int)PADV(c) - UI_PTEXT_TIGHT_DELTA;
+  return a < 1 ? 1 : a;             /* never zero/negative: a stuck cursor would hang
+                                      * ui_ptext_fit_tight's "does it fit" walk. */
+}
+
+int ui_ptext_w_tight(const char* s) {
+  int w = 0;
+  while (*s) w += padv_tight(pnext(&s));
+  return w;
+}
+
+int ui_ptext_tight(int x, int y, u16 ink, const char* s) {
+  while (*s) {
+    unsigned c = pnext(&s);
+    const unsigned char* gl = PGLYPH(c);
+    for (int r = 0; r < 8; r++) {
+      int py = y + r;
+      if ((unsigned)py >= (unsigned)UI_SCR_H) continue;
+      unsigned bits = gl[r];
+      u16* row = &vid_mem[py * UI_SCR_W];
+      while (bits) {
+        int col = 0;
+        while (!((bits >> col) & 1u)) col++;
+        bits &= ~(1u << col);
+        int px = x + col;
+        if ((unsigned)px < (unsigned)UI_SCR_W) row[px] = ink;
+      }
+    }
+    x += padv_tight(c);
+  }
+  return x;
+}
+
+int ui_ptext_fit_tight(int x, int y, int maxw, u16 ink, const char* s) {
+  int full = ui_ptext_w_tight(s);
+  if (full <= maxw) return ui_ptext_tight(x, y, ink, s) - x;
+
+  int tw = padv_tight((unsigned)'~');
+  const char* p = s;
+  int w = 0;
+  while (*p) {
+    const char* q = p;
+    int a = padv_tight(pnext(&p));
+    if (w + a + tw > maxw) { p = q; break; }
+    w += a;
+  }
+  int n = (int)(p - s);
+  char buf[64];
+  if (n > (int)sizeof buf - 2) n = (int)sizeof buf - 2;
+  for (int i = 0; i < n; i++) buf[i] = s[i];
+  buf[n] = '~';
+  buf[n + 1] = 0;
+  return ui_ptext_tight(x, y, ink, buf) - x;
+}
+
+int ui_ptext_fit_shadow_tight(int x, int y, int maxw, u16 ink, u16 shadow, const char* s) {
+  ui_ptext_fit_tight(x + 1, y + 1, maxw, shadow, s);
+  return ui_ptext_fit_tight(x, y, maxw, ink, s);
+}
+
+/* Original per-type colours (Gen-3 internal type ids 0..17; 9 is the unused slot).
+ * Our own picks — the CHIP is the fallback for the ripped badge art. */
+static const u16 k_type_col[18] = {   /* literal RGB15 (RGB15() is not a constant expr here) */
+  0x4EB5, /* Normal   */ 0x1D38, /* Fighting */
+  0x7271, /* Flying   */ 0x5134, /* Poison   */
+  0x2A78, /* Ground   */ 0x3676, /* Rock     */
+  0x22D4, /* Bug      */ 0x494E, /* Ghost    */
+  0x5652, /* Steel    */ 0x39CE, /* ???      */
+  0x199E, /* Fire     */ 0x75C8, /* Water    */
+  0x2ACA, /* Grass    */ 0x1B5E, /* Electric */
+  0x417E, /* Psychic  */ 0x732D, /* Ice      */
+  0x714D, /* Dragon   */ 0x210A, /* Dark     */
+};
+
+/* BACKLOG #80 (2026-09-04): type chip abbreviations for the art-free fallback.
+ * Returns an abbreviated display name for types that overflow the 28px chip budget,
+ * even with the tight face. Used only in ui_type_chip()'s final fallback before '~'
+ * truncation. Returns the original name if no abbreviation is defined. */
+static const char* type_chip_short(const char* name) {
+  static const char* const abbrev[18] = {
+    "NORML",   /* NORMAL (0) */
+    "FIGHT",   /* FIGHTING (1) */
+    NULL,      /* FLYING (2) — fits tight face */
+    NULL,      /* POISON (3) — fits tight face */
+    "GRND",    /* GROUND (4) */
+    NULL,      /* ROCK (5) — fits normal face */
+    NULL,      /* BUG (6) — fits normal face */
+    NULL,      /* GHOST (7) — fits tight face */
+    NULL,      /* STEEL (8) — fits tight face */
+    "MYST",    /* MYSTERY (9) */
+    NULL,      /* FIRE (10) — fits normal face */
+    NULL,      /* WATER (11) — fits tight face */
+    NULL,      /* GRASS (12) — fits tight face */
+    "ELECT",   /* ELECTRIC (13) */
+    "PSYCH",   /* PSYCHIC (14) */
+    NULL,      /* ICE (15) — fits normal face */
+    "DRAGN",   /* DRAGON (16) */
+    NULL       /* DARK (17) — fits normal face */
+  };
+
+  /* Find which type this is (linear search over the 18 names) */
+  for (int i = 0; i < 18; i++) {
+    if (name == pk_type_name((uint8_t)i)) {
+      return abbrev[i] ? abbrev[i] : name;
+    }
+  }
+  return name;
+}
+
+/* PARITY-AUDIT-2026-09 #76: chip_label()'s hard 28px (w-4) clip silently cut every
+ * type name past ~5 capitals ("POISON" -> "POISO", "PSYCHIC" -> "PSYC", "GRASS" ->
+ * "GRAS") in the art-free ui_type_chip() fallback -- real information loss, not a
+ * font-style change. Fixed WITHOUT moving the surrounding layout (the two GB
+ * summary badges, pdna_gbsummary.c, sit only 4px apart, so widening a chip risks
+ * colliding with its neighbour): try the normal proportional face first, then the
+ * TIGHT face (ui_ptext_w_tight/ui_ptext_tight, 1px/glyph narrower, ui.h:215-218),
+ * both centred in the fixed-width chip; only a name neither face can fit at all
+ * uses the type_chip_short() abbreviation with the tight face, and if THAT still
+ * overflows, falls back to the tight face's own '~'-truncated ui_ptext_fit_tight,
+ * left-inset 2px like ui_name_chip's own convention, same as before this fix (just denser).
+ *
+ * Measured against all 18 pk_type_name() entries at TYPE_ICON_W=32 (maxw=28):
+ * BUG/FIRE/ICE/ROCK/DARK already fit the normal face untouched. FLYING/POISON/
+ * GRASS/WATER/GHOST/STEEL now render their FULL name via the tight face (were
+ * truncated before). NORMAL/GROUND/DRAGON/FIGHTING/PSYCHIC/ELECTRIC/MYSTERY now
+ * render abbreviated versions via the tight face (e.g. "NORMAL" -> "NORML", "PSYCHIC" -> "PSYCH").
+ * All 18 types now fit without requiring the '~' truncation fallback for real names
+ * (BACKLOG #80 2026-09-09). */
+void ui_type_chip(int x, int y, int w, int h, uint8_t type_id) {
+  if (type_id >= 18) return;
+  ui_fill_rect(x, y, w, h, k_type_col[type_id]);
+  m3_frame(x, y, x + w - 1, y + h - 1, UI_BORDER);
+  const char* name = pk_type_name(type_id);
+  int maxw = w - 4;
+  int ty = y + (h - 8) / 2 + 1;
+  int nw = ui_ptext_w(name);
+  if (nw <= maxw) { ui_ptext(x + (w - nw) / 2, ty, 0x7FFF, name); return; }
+  int tnw = ui_ptext_w_tight(name);
+  if (tnw <= maxw) { ui_ptext_tight(x + (w - tnw) / 2, ty, 0x7FFF, name); return; }
+  const char* abbrev = type_chip_short(name);
+  if (abbrev != name) {
+    int aw = ui_ptext_w_tight(abbrev);
+    if (aw <= maxw) { ui_ptext_tight(x + (w - aw) / 2, ty, 0x7FFF, abbrev); return; }
+  }
+  ui_ptext_fit_tight(x + 2, ty, maxw, 0x7FFF, name);
 }

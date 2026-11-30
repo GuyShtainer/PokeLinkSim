@@ -119,26 +119,17 @@ static int text_wrap(int x, int y, int cols, u16 ink, const char* s) {
 }
 
 /* ---- type tags: coloured text chips (the species' types, the moves' types) ---- */
-static u16 type_col(uint8_t t) {
-  /* r,g,b (0..31) per type: Normal Fight Flying Poison Ground Rock Bug Ghost Steel ??? Fire
-   * Water Grass Electr Psychc Ice Dragon Dark */
-  static const uint8_t TC[18][3] = {
-    {14,14,11},{22,7,5},{14,14,24},{18,6,18},{22,18,8},{17,15,8},{14,17,5},{11,8,15},{16,16,18},
-    {10,12,12},{26,12,4},{8,12,24},{9,19,6},{24,20,3},{26,8,14},{11,20,20},{10,6,26},{10,8,7} };
-  assert(sizeof TC / sizeof TC[0] == 18);
-  const uint8_t* c = TC[t < 18 ? t : 9];
-  return RGB15(c[0], c[1], c[2]);
-}
-static void type_chip(int x, int y, int w, uint8_t t) {
-  assert(w >= 8);
-  ui_name_chip(x, y, w, 10, type_col(t), RGB15(31, 31, 31), pk_type_name(t));
+#define TYPE_CHIP_W 32   /* one width at every site (PokeDNA's TYPE_ICON_W) */
+static void type_chip(int x, int y, uint8_t t) {
+  assert(x >= 0 && y >= 0);
+  ui_type_chip(x, y, TYPE_CHIP_W, 10, t);
 }
 /* the species' one or two type chips; first at (x,y) */
-static void type_chips(int x, int y, int w, int gap, const PkMon* p) {
+static void type_chips(int x, int y, int gap, const PkMon* p) {
   assert(p);
   uint8_t t1 = pk_species_type1(p->species), t2 = pk_species_type2(p->species);
-  type_chip(x, y, w, t1);
-  if (t2 != t1) type_chip(x + w + gap, y, w, t2);
+  type_chip(x, y, t1);
+  if (t2 != t1) type_chip(x + TYPE_CHIP_W + gap, y, t2);
 }
 
 /* Met-location region (PokeDNA gen3_places.c g3_region_of, constants from L39 up): 0 Hoenn
@@ -209,7 +200,7 @@ static void draw_left(const PkMon* p, PortraitMode pm) {
   ui_text(6 + (int)strlen(buf) * 8 + 4, 104, gender_col(p->gender), gender_sym(p->gender));
   char sp[24]; ui_truncate(sp, pk_species_name(p->species), 11);
   ui_text(6, 114, C_KEY, sp);
-  type_chips(6, 124, 38, 2, p);
+  type_chips(6, 124, 2, p);
 
   if (p->isBadEgg)     ui_text(6, 138, UI_WARN, "BAD EGG");
   else if (p->isEgg)   ui_text(6, 138, C_HOT, "EGG");
@@ -227,7 +218,7 @@ static void card_info(const PkMon* p) {
   ui_text(x, y, C_KEY, "Name"); { char nm[24]; ui_truncate(nm, p->nickname[0] ? p->nickname : "-", 11); ui_text(x + 44, y, C_VAL, nm); } y += 9;
   ui_text(x, y, C_KEY, "OT"); ui_text(x + 44, y, C_VAL, p->otName); y += 9;
   siprintf(b, "TID %05u", (unsigned)(p->otId & 0xFFFF)); ui_text(x, y, UI_DIM, b); y += 9;
-  ui_text(x, y, C_KEY, "Type"); type_chips(x + 52, y - 1, 40, 4, p); y += 12;
+  ui_text(x, y, C_KEY, "Type"); type_chips(x + 52, y - 1, 4, p); y += 12;
   uint16_t ab = pk_species_ability(p->species, p->abilityNum);
   ui_text(x, y, C_KEY, "Ability"); ui_ptext_fit(x + 58, y, INFO_W - 58, C_VAL, pk_ability_name(ab)); y += 9;
   if (!p->isEgg) { y = text_wrap(x + 2, y, 17, UI_DIM, pk_ability_desc(ab)); y += 1; }
@@ -296,7 +287,7 @@ static void card_moves(const PkMon* p, bool contest) {
     if (!contest) {
       uint8_t base = pk_move_pp(mv), ups = (uint8_t)((p->ppBonuses >> (i * 2)) & 3);
       uint8_t maxpp = (uint8_t)(base + base / 5 * ups);
-      type_chip(x + 4, y + 9, 46, pk_move_type(mv));
+      type_chip(x + 4, y + 9, pk_move_type(mv));
       if (ups) siprintf(b, "PP %u/%u  +%u", (unsigned)p->pp[i], (unsigned)maxpp, (unsigned)ups);
       else     siprintf(b, "PP %u/%u", (unsigned)p->pp[i], (unsigned)maxpp);
       ui_ptext_fit(x + 56, y + 10, 238 - (x + 56), UI_DIM, b);

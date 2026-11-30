@@ -79,9 +79,12 @@ row source/ui_font.c   2 118 source/ui_font.c  1 117
 row source/ui_font.h   2  63 source/ui_font.h  1  62
 row source/ui_ascii.c  2  39 source/ui_ascii.c 1  38
 row source/ui_ascii.h  2  42 source/ui_ascii.h 1  41
-row source/ui.c      299 301 source/ui.c     129 131
-row source/ui.c      304 376 source/ui.c     338 410
-row source/ui.c      379 395 source/ui.c     602 618
+row source/ui.c      300 302 source/ui.c     129 131
+row source/ui.c      305 377 source/ui.c     338 410
+row source/ui.c      380 396 source/ui.c     602 618
+# tight-spacing family + type chip (ui_type_chip) appended verbatim at the end of ui.c.
+row source/ui.c      398 477 source/ui.c     471 550
+row source/ui.c      479 564 source/ui.c     620 705
 # arrow cursor arrays: the weak attribute dropped and the two symbols renamed (definition lines only).
 row source/box_oam.c  112 150 source/art_fallbacks.c 270 308 '(arrow_cursor_pal|arrow_cursor_tiles|hand_oam_pal|hand_oam_cursor_tiles)\['
 
@@ -98,7 +101,7 @@ row source/pls_summary.c 52 76 source/pdna_summary.c 1043 1067
 gap source/mon_anim.c 1; gap source/mon_anim.h 1; gap source/rom_sprite.c 1; gap source/rom_sprite.h 1
 gap source/rom_lz77.c 1 2 3 4 37 138 143 152 172
 gap source/ui_font.c 1; gap source/ui_font.h 1; gap source/ui_ascii.c 1; gap source/ui_ascii.h 1
-gap source/ui.c 298 302 303 377 378
+gap source/ui.c 299 303 304 378 379 397 478
 
 echo "port_check: $rows rows, $([ $fail -eq 0 ] && echo clean || echo FAILED)"
 exit $fail
