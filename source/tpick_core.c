@@ -110,7 +110,7 @@ void tpick_init_single(TpState* st, int side, const TradeLoc taken[],
     st->taken[st->n_taken] = taken[i];
     st->taken_no[st->n_taken++] = taken_pair_no[i];
   }
-  const TradeLoc* at = start_loc ? start_loc : edit_loc;
+  const TradeLoc* at = edit_loc ? edit_loc : start_loc;   /* S3: changing a pair opens on edit_loc */
   if (!at) return;
   if (at->kind == TLOC_PARTY) {
     st->focus = st->under = TF_PARTY;

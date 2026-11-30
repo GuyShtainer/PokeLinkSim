@@ -323,6 +323,10 @@ static void test_single(void) {
     CHECK(st.focus == TF_PARTY && st.pcur == 2 && st.box == 4);
     act_key(&st, TP_KEY_A, &a); CHECK(st.focus == TF_MENU && st.under == TF_PARTY);
     act_key(&st, TP_KEY_A, &a); CHECK(a == TA_DONE && st.locs[0].kind == TLOC_PARTY && st.locs[0].pslot == 2 && st.sp[0] == 312); }
+  /* L1-3: edit_loc wins over start_loc */
+  { TradeLoc sl = bloc(7, 29), ed = bloc(2, 3);
+    tpick_init_single(&st, 0, NULL, NULL, 0, &ed, &sl, 0);
+    CHECK(st.box == 2 && st.cur == 3 && st.focus == TF_GRID); }
   { TradeLoc tp = ploc(1); uint8_t n1 = 3;
     tpick_init_single(&st, 0, &tp, &n1, 1, NULL, NULL, 0); fill_single(&st);
     st.focus = TF_PARTY; st.pcur = 1;
