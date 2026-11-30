@@ -54,6 +54,7 @@ int main(void) {
   check(strlen(ft_hint_fuse_l) + 1 + strlen(ft_hint_back_r) <= FT_HINT_MAX, "hint fuse/back");
   check(strlen(ft_hint_delete_l) + 1 + strlen(ft_hint_back_r) <= FT_HINT_MAX, "hint delete/back");
   check(strlen(ft_hint_stop_l) + 1 + strlen(ft_hint_goon_r) <= FT_HINT_MAX, "hint stop/go on");
+  check(strlen(ft_hint_ok_l) + 1 + strlen(ft_hint_back_r) <= FT_HINT_MAX, "hint ok/back");
   check(strlen(ft_hint_exit_l) + 1 + strlen(ft_hint_back_r) <= FT_HINT_MAX, "hint exit/back");
   lim(ft_foot_pick, FT_HINT_MAX, "picker footer");
   check(strcmp(ft_makes, "Makes PokeLinkSim.gba in") == 0, "makes line text");

@@ -8,6 +8,7 @@
 
 static void put_mib(uint32_t whole, uint32_t tenth, char out[12]) {
   assert(out != NULL && tenth <= 9u);
+  if (whole > 9999u) { whole = 9999u; tenth = 9u; }      /* "9999.9 MiB" = 10 chars at most */
   snprintf(out, 12, "%u.%u MiB", (unsigned)whole, (unsigned)tenth);
 }
 
@@ -88,6 +89,7 @@ const char ft_hint_stop_l[]      = "A stop";
 const char ft_hint_goon_r[]      = "B go on";
 const char ft_hint_exit_l[]      = "A exit to menu";
 const char ft_hint_info_l[]      = "A info";
+const char ft_hint_ok_l[]        = "A ok";
 const char ft_foot_pick[]        = "A pick  B up/back";
 const char ft_replaces_1[]       = "Replaces the old file once";
 const char ft_replaces_2[]       = "the new one checks out.";
@@ -116,13 +118,13 @@ void ft_line_game(char* out, const char* game, const char* code, int rev) {
   snprintf(out, FT_LINE_MAX, "Game  %s (%s rev %d)", game, code, rev);
 }
 void ft_line_from(char* out, const char* path) {
-  char f[FT_LINE_MAX];
+  char f[24];
   OUT(); assert(path);
   path_fit(path, f, 23);
   snprintf(out, FT_LINE_MAX, "From  %s", f);
 }
 void ft_line_folder(char* out, const char* folder) {
-  char f[FT_LINE_MAX];
+  char f[28];
   OUT(); assert(folder);
   path_fit(folder, f, 27);
   snprintf(out, FT_LINE_MAX, "  %s", f);

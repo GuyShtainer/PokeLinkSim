@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <assert.h>
+#include <strings.h>      /* strcasecmp */
 
 #include "flashcartio.h"
 #ifdef VSD_ENABLE
@@ -63,9 +64,12 @@
 #include "textcut.h"       /* UTF-8 safe head~tail cuts (host-tested) */
 #include "trade_anim.h"     /* S6 crossing */
 #include "app_borrow.h"
+#include "fuse_text.h"
+#include "fuse_core.h"
+#include "fuse_sd.h"
 
 /* All app files live in one folder (created at startup) so the SD root stays tidy.
- * Put PokeLinkSim.gba in /pokelinksim/ too and everything sits together. */
+ * Put PokeLinkSim-artless.gba in /pokelinksim/ too and everything sits together. */
 #define APP_DIR     "/pokelinksim"
 #define LOG_PATH    APP_DIR "/log.txt"
 #define PREFS_PATH  APP_DIR "/teams.json"
@@ -107,7 +111,7 @@ typedef struct {
   u8          tgame;          /* TradeGame (trade-mode browse: RS/E/FRLG)        */
 } BrEntry;
 
-static u8      EWRAM_BSS g_save[G3_SAVE_FILE_SIZE];
+static u8      EWRAM_BSS __attribute__((aligned(4))) g_save[G3_SAVE_FILE_SIZE];
 static u8      EWRAM_BSS g_sb1[G3_SAVEBLOCK1_BYTES];
 static BrEntry EWRAM_BSS g_entries[BR_MAX];
 static int     g_nentries = 0;
@@ -260,6 +264,14 @@ static void show_msg(const char* title, const char* body) {
   ui_clear();
   ui_text(6, 70, UI_TITLE, title);
   if (body) ui_text(6, 84, UI_TEXT, body);
+}
+
+/* An info box: title y 70, up to 5 lines at y 84 + 12 i (sys8; every string is checked by host_fuse_text). */
+static void show_msg_lines(const char* title, const char* const* lines, int n) {
+  assert(lines != NULL && n >= 0 && n <= 5);
+  ui_clear();
+  if (title) ui_text(6, 70, UI_TITLE, title);
+  for (int i = 0; i < n && i < 5; i++) ui_text(6, 84 + 12 * i, UI_TEXT, lines[i]);
 }
 
 static void halt_msg(const char* msg) {
@@ -2580,13 +2592,63 @@ static void render_menu_dpad(int sel, const char* const* names) {
   ui_arrow(104, 80, 2, g_theme.dim); ui_arrow(136, 80, 3, g_theme.dim);
 }
 
+/* ===================== fuse glue (pls-903, F3b) ============================== *
+ * The on-cart fuser (Omega only) needs a 96 KiB scratch: it borrows g_save (no new EWRAM). The
+ * running image is read straight from the cart window in normal mode, never inside an SD op. */
+#define CART_BASE 0x08000000u
+extern const u8 __rom_end__[];
+static FATFS*  s_fs = NULL;              /* set right after the stock main's f_mount */
+static int8_t  s_fuse_ok = -1;           /* fuse_app_ok cache for the whole boot: -1 unknown, 0 bad, 1 ok */
+static u32     s_fuse_crc = 0;           /* the CRC fuse_app_ok computed over [0, app_len) */
+static volatile uint16_t s_fuse_done;    /* 0 idle, 1 running, 2 finished: the emulator chains wait on it */
+static FuseResult s_fuse_res;            /* the last fuse result (E2 peeks it by symbol) */
+
+/* g_save lent to the fuse screens. g_loaded / g_loaded_side / s_pvalid name its old owner: clear them. */
+uint8_t* app_borrow_save(uint32_t* cap) {
+#ifdef PLS_TURBO
+  if (cap) *cap = 0;
+  return NULL;
+#else
+  assert(cap != NULL);
+  g_loaded = -1; g_loaded_side = -1; s_pvalid = false;
+  *cap = (uint32_t)sizeof g_save;
+  return g_save;
+#endif
+}
+
+/* FuseAppFn: bytes [off, off+len) of this running image (bounds-checked memcpy from the cart window). */
+static bool app_bytes(uint32_t off, void* dst, uint32_t len) {
+  uint32_t al = g_pls_fuse.app_len;
+  assert(dst != NULL && al != 0);
+  if (!dst || len == 0 || off > al || len > al - off) return false;
+  memcpy(dst, (const void*)(CART_BASE + off), len);
+  return true;
+}
+
+/* Is the running image the stamped one (no add-on patch, no cheat)? Computed once per boot, normal
+ * mode, about 0.15 s: fuse_app_crc straight over the cart window. Also checks app_len == __rom_end__. */
+static bool fuse_app_ok(void) {
+  if (s_fuse_ok >= 0) return s_fuse_ok == 1;
+  uint32_t len = g_pls_fuse.app_len, rec = (uint32_t)&g_pls_fuse - CART_BASE, crc = 0;
+  assert(len != 0 && (len & 3u) == 0);
+  bool ok = len == ((uint32_t)__rom_end__ - CART_BASE);
+  for (uint32_t pos = 0; ok && pos < len; pos += 4096u) {
+    uint32_t n = len - pos < 4096u ? len - pos : 4096u;
+    crc = fuse_app_crc(crc, pos, (const uint8_t*)(CART_BASE + pos), n, rec);
+  }
+  s_fuse_crc = crc;
+  s_fuse_ok = (ok && crc == g_pls_fuse.app_crc) ? 1 : 0;
+  log_line("fuse: running image %s", s_fuse_ok ? "matches its stamp" : "does NOT match its stamp");
+  return s_fuse_ok == 1;
+}
+
 /* Settings: two new axes (Style/Palette) + Menu Layout + existing toggles.
  * LEFT/RIGHT change a value, UP/DOWN move, B saves + returns. Persisted to
  * /pokelinksim/settings.ini. Style & Palette apply live so you see them here. */
 /* ---- Settings -> Art ROM: pick a retail .gba the app reads icons/wallpapers/glove from ----
  * Browses with the shared g_cwd/g_entries but never persists the cwd (the save browser's
  * last_dir must be untouched) and restores g_cwd on every exit. */
-static void render_rom_list(int sel, int top) {
+static void render_rom_list(int sel, int top, const char* foot) {
   char line[48], nbuf[40], hdr[40];
   ui_clear();
   siprintf(line, "Art ROM (.gba)  %s", g_cwd);
@@ -2605,7 +2667,7 @@ static void render_rom_list(int sel, int top) {
     ui_text_sel(3, 15 + r * 9, 234, row == sel, ink, line);
   }
   if (rows == 0) ui_text(40, 60, UI_DIM, "No .gba files here");
-  ui_text(2, FOOT_Y, UI_DIM, "A pick  B up/back  SEL none");
+  ui_text(2, FOOT_Y, UI_DIM, foot);
 }
 
 static void art_rom_start_dir(void) {      /* the current ROM's folder, else the card root */
@@ -2632,11 +2694,19 @@ static bool art_rom_try(const char* path) {  /* register path; on failure reopen
   return false;
 }
 
-static void pick_art_rom(void) {
+/* The .gba picker loop (was pick_art_rom's body). Starts in `start` (NULL: the current Art ROM's folder).
+ * `accept(path)` judges a picked file: true ends the picker with PG_PICK (path in out), false keeps it open
+ * (accept shows its own message). allow_clear: SELECT ends it with PG_CLEAR. B at the root ends it with PG_NONE.
+ * Restores g_cwd and clears the panel cache on every exit. */
+typedef enum { PG_NONE, PG_PICK, PG_CLEAR } PickRes;
+static PickRes pick_gba(char out[PATH_MAX], const char* foot, bool allow_clear, const char* start,
+                        bool (*accept)(const char* path)) {
   char saved[PATH_MAX];
+  PickRes res = PG_NONE;
+  assert(out != NULL && foot != NULL && accept != NULL);
   strcpy(saved, g_cwd);
-  art_rom_start_dir();
-  if (browse_scan_kind(BR_GBA) < 0) { strcpy(g_cwd, saved); return; }
+  if (start) strcpy(g_cwd, start); else art_rom_start_dir();
+  if (browse_scan_kind(BR_GBA) < 0) { strcpy(g_cwd, saved); return PG_NONE; }
   int sel = 0, top = 0;
   bool dirty = true, done = false;
   while (!done) {
@@ -2645,7 +2715,7 @@ static void pick_art_rom(void) {
     if (sel < top) top = sel;
     if (sel >= top + TRADE_LIST_ROWS) top = sel - TRADE_LIST_ROWS + 1;
     if (top < 0) top = 0;
-    if (dirty) { render_rom_list(sel, top); dirty = false; }
+    if (dirty) { render_rom_list(sel, top, foot); dirty = false; }
     vsync();
     u16 mv  = key_repeat(KEY_UP | KEY_DOWN);
     u16 hit = key_hit(KEY_LEFT | KEY_RIGHT | KEY_L | KEY_R | KEY_A | KEY_B | KEY_SELECT);
@@ -2658,7 +2728,7 @@ static void pick_art_rom(void) {
     else if (hit & KEY_L)    { sel = 0; }
     else if (hit & KEY_R)    { sel = rows ? rows - 1 : 0; }
     else if (hit & KEY_SELECT) {
-      romart_close(); config_set_art_rom(""); config_save(CONFIG_PATH); done = true;
+      if (allow_clear) { res = PG_CLEAR; done = true; }
     } else if (hit & KEY_B) {
       if (!at_root()) { path_up(); browse_scan_kind(BR_GBA); sel = 0; top = 0; }
       else done = true;
@@ -2668,11 +2738,19 @@ static void pick_art_rom(void) {
       if (!e) { if (!at_root()) { path_up(); browse_scan_kind(BR_GBA); sel = 0; top = 0; } }
       else if (!path_join(g_cwd, e->name, np)) { /* too long: ignore */ }
       else if (e->is_dir) { strcpy(g_cwd, np); browse_scan_kind(BR_GBA); sel = 0; top = 0; }
-      else if (art_rom_try(np)) done = true;
+      else if (accept(np)) { strcpy(out, np); res = PG_PICK; done = true; }
     }
   }
   strcpy(g_cwd, saved);
   s_pvalid = false;                                 /* g_entries was repurposed */
+  return res;
+}
+
+static void pick_art_rom(void) {
+  char picked[PATH_MAX];
+  if (pick_gba(picked, "A pick  B up/back  SEL none", true, NULL, art_rom_try) == PG_CLEAR) {
+    romart_close(); config_set_art_rom(""); config_save(CONFIG_PATH);
+  }
 }
 
 /* Art source at boot (fuse): a fused image reads its art from the appended ROM; if that ROM is unusable, or the
@@ -2689,10 +2767,370 @@ static void art_attach(void) {
     log_line("art rom %s: not usable, running artless", ar);
 }
 
+/* ---- Settings Fuse row (pls-903): the row's state, its info boxes, the entry to the flow ---- */
+static void fuse_flow(void);
+
+static FtRow fuse_row_state(void) {
+  if (s_img_fused)                       return FT_ROW_FUSED;
+  if (active_flashcart != EZ_FLASH_OMEGA) return FT_ROW_OMEGA;
+  if (romart_status() != RA_OK)          return FT_ROW_NEEDS_ART;
+  if (g_pls_fuse.app_len == 0)           return FT_ROW_UNSTAMPED;
+  return fuse_app_ok() ? FT_ROW_READY : FT_ROW_CLEAN;
+}
+
+/* Draw an info box and wait: B closes it; with a_ok, A closes it too. Returns the key that did. */
+static u16 box_wait(FtBoxId id, const char* game, bool a_ok) {
+  const FtBox* b = &ft_box[id];
+  const char* lines[5];
+  char l0[FT_LINE_MAX];
+  assert(id < FT_BOX_N && b->n <= 5);
+  for (int i = 0; i < b->n && i < 5; i++) lines[i] = b->lines[i];
+  if (id == FT_BOX_ALREADY) { ft_line_already(l0, game); lines[0] = l0; }
+  show_msg_lines(b->title, lines, b->n);
+  ui_hint_bar(a_ok ? ft_hint_ok_l : NULL, ft_hint_back_r);
+  return wait_keys((u16)(a_ok ? (KEY_A | KEY_B) : KEY_B));
+}
+
+/* A on the Fuse row. Rows with a hint only (Needs Art ROM, Unstamped build) do nothing. */
+static void fuse_row_a(void) {
+  switch (fuse_row_state()) {
+    case FT_ROW_FUSED: { const char* g = romart_game(); box_wait(FT_BOX_ALREADY, g[0] ? g : "a game", false); break; }
+    case FT_ROW_OMEGA: box_wait(FT_BOX_OMEGA, NULL, false); break;
+    case FT_ROW_CLEAN: box_wait(FT_BOX_CLEAN, NULL, false); break;
+    case FT_ROW_READY: fuse_flow(); break;
+    default: break;
+  }
+}
+
+/* ---- locate the running artless file and the output path (plan section 2, "Where the output goes") ---- */
+#define FUSE_BUF_OFF 0x18000u          /* g_save: [0, 96 KiB) is the engine's scratch, the rest holds this */
+#define FUSE_TMP     APP_DIR "/fuse.tmp"
+#define FUSE_PAT     "/PATCH/PokeLinkSim.pat"
+typedef struct {
+  FIL      fil;                      /* shared-chain test before deleting the old output */
+  FILINFO  fi;
+  char     app_path[PATH_MAX];       /* the proven running artless file */
+  char     rom_path[PATH_MAX];       /* the configured Art ROM, for the "From" line */
+  char     out[PATH_MAX];            /* <folder>/PokeLinkSim.gba */
+  char     folder[PATH_MAX];         /* <folder>/ for the screens */
+  uint8_t  app_hdr[0xC0], rom_hdr[0xC0], rec_now[24];
+} FuseBuf;
+_Static_assert(FUSE_RUN_SCRATCH <= FUSE_BUF_OFF, "the engine scratch fits below the fuse buffers");
+_Static_assert(FUSE_BUF_OFF + sizeof(FuseBuf) <= G3_SAVE_FILE_SIZE, "FuseBuf fits in the borrowed g_save");
+
+static const FuseApp* s_loc_fa;        /* the picker's accept callback needs it */
+
+static bool accept_app(const char* path) {          /* picker: does this file prove to be the running app? */
+  assert(s_loc_fa != NULL && path != NULL);
+  if (fuse_sd_is_app(s_loc_fa, path)) return true;
+  log_line("fuse: %s is not the running file", path);
+  (void)box_wait(FT_BOX_NOT_APP, NULL, true);
+  return false;
+}
+
+/* <folder of app>/PokeLinkSim.gba; false when it does not fit. */
+static bool fuse_out_path(FuseBuf* b) {
+  const char* sl = strrchr(b->app_path, '/');
+  assert(sl != NULL);
+  if (!sl) return false;
+  size_t n = (size_t)(sl - b->app_path) + 1u;
+  if (n + strlen(FT_OUT_NAME) + 1u > sizeof b->out) return false;
+  memcpy(b->folder, b->app_path, n); b->folder[n] = 0;
+  memcpy(b->out, b->folder, n); strcpy(b->out + n, FT_OUT_NAME);
+  return true;
+}
+
+/* Hint, else the "Which file did you start?" picker; then the output path and cases 5 and 6.
+ * true: b->app_path / out / folder are set and *old says an old fused output sits there. */
+static bool fuse_locate(const FuseApp* fa, FuseBuf* b, bool* old) {
+  assert(fa != NULL && b != NULL && old != NULL);
+  s_loc_fa = fa;
+  if (fuse_sd_find_hint(fa, b->app_path) != FU_OK) {
+    if (box_wait(FT_BOX_WHICH, NULL, true) & KEY_B) return false;
+    if (pick_gba(b->app_path, ft_foot_pick, false, dir_exists(APP_DIR) ? APP_DIR : "/", accept_app) != PG_PICK)
+      return false;
+  }
+  if (!fuse_out_path(b)) return false;
+  *old = false;
+  if (!fuse_sd_out_ok(b->out, b->app_path, old)) {
+    (void)box_wait(strcasecmp(b->out, b->app_path) == 0 ? FT_BOX_RENAME : FT_BOX_CANT, NULL, false);
+    return false;
+  }
+  log_line("fuse: app %s -> out %s (old=%d)", b->app_path, b->out, (int)*old);
+  return true;
+}
+
+/* ---- Screen 1: Confirm ---- */
+typedef enum { SL_BLANK, SL_REPLACE, SL_SHORT, SL_NEEDS } FuseSlot;
+
+static void fuse_body(int i, u16 ink, const char* t) { ui_text(6, 18 + 12 * i, ink, t); }
+
+/* The free-space slot of the Confirm screen (lines 6-7). *free_kib and *short_b are filled. */
+static FuseSlot fuse_slot(FuseBuf* b, const FusePlan* pl, bool old, uint32_t* free_kib, uint32_t* short_b) {
+  uint32_t k2 = 0, oldsz = 0;
+  assert(pl != NULL && free_kib != NULL && short_b != NULL);
+  *short_b = 0;
+  if (fuse_sd_free(s_fs, pl->total, free_kib) == FU_OK) return old ? SL_REPLACE : SL_BLANK;
+  if (!old) return SL_NEEDS;
+  if (f_stat(b->out, &b->fi) == FR_OK) oldsz = (uint32_t)b->fi.fsize;
+  if (fuse_sd_free(s_fs, pl->total > oldsz ? pl->total - oldsz : 0u, &k2) != FU_OK) return SL_NEEDS;
+  *short_b = pl->total > *free_kib * 1024u ? pl->total - *free_kib * 1024u : 0u;
+  return SL_SHORT;
+}
+
+static void fuse_draw_confirm(const FuseBuf* b, const FusePlan* pl, FuseSlot sl, uint32_t free_kib, uint32_t short_b) {
+  char l[FT_LINE_MAX], code[5];
+  assert(b != NULL && pl != NULL);
+  memcpy(code, b->rom_hdr + 0xAC, 4); code[4] = 0;
+  ui_clear();
+  ui_app_bar(ft_title_fuse, NULL);
+  ft_line_game(l, romart_game(), code, b->rom_hdr[0xBC]);   fuse_body(0, UI_TEXT, l);
+  ft_line_from(l, b->rom_path);                fuse_body(1, UI_TEXT, l);
+  fuse_body(2, UI_TEXT, ft_makes);
+  ft_line_folder(l, b->folder);                              fuse_body(3, UI_TEXT, l);
+  ft_line_size(l, pl->total);                                fuse_body(4, UI_TEXT, l);
+  ft_line_free(l, free_kib);                                 fuse_body(5, UI_TEXT, l);
+  if (sl == SL_REPLACE) { fuse_body(6, UI_DIM, ft_replaces_1); fuse_body(7, UI_DIM, ft_replaces_2); }
+  if (sl == SL_SHORT) { ft_line_short(l, short_b); fuse_body(6, UI_WARN, l); fuse_body(7, UI_WARN, ft_delete_old_a); }
+  if (sl == SL_NEEDS) { ft_line_need(l, pl->total); fuse_body(6, UI_WARN, l); }
+  fuse_body(8, UI_DIM, ft_keep_1); fuse_body(9, UI_DIM, ft_keep_2); fuse_body(10, UI_DIM, ft_keep_3);
+  if (sl == SL_SHORT)      ui_hint_bar(ft_hint_delete_l, ft_hint_back_r);
+  else if (sl == SL_NEEDS) ui_hint_bar(NULL, ft_hint_back_r);
+  else                     ui_hint_bar(ft_hint_fuse_l, ft_hint_back_r);
+}
+
+/* Body lines of a FtBox (title NULL) under the app bar, from line `first`. */
+static void fuse_body_lines(const FtBox* bx, int first) {
+  assert(bx != NULL && first >= 0 && first + bx->n <= 11);
+  for (int i = 0; i < bx->n; i++) fuse_body(first + i, UI_TEXT, bx->lines[i]);
+}
+
+/* "Delete the old file?" A = unlink it after step 1's shared-chain test. true = the old file is gone. */
+static bool fuse_delete_old(FuseBuf* b) {
+  FuStatus sc;
+  assert(b != NULL);
+  ui_clear(); ui_app_bar(ft_title_fuse, NULL);
+  fuse_body(0, UI_TEXT, ft_delete_q);
+  ui_hint_bar(ft_hint_delete_l, ft_hint_back_r);
+  if (!(wait_keys(KEY_A | KEY_B) & KEY_A)) return false;
+  sc = fuse_sd_shared_chain(&b->fil, FUSE_TMP, b->out);
+  if (sc == FU_SHARED_CHAIN) {
+    ui_clear(); ui_app_bar(ft_title_fuse, NULL);
+    fuse_body_lines(&ft_body[FT_BODY_SHARED], 0);
+    ui_hint_bar(NULL, ft_hint_back_r);
+    (void)wait_keys(KEY_B);
+    return false;
+  }
+  return sc == FU_OK && f_unlink(b->out) == FR_OK;
+}
+
+/* Screen 1 driver. true = go on and fuse. */
+static bool fuse_confirm(FuseBuf* b, const FusePlan* pl, bool old) {
+  uint32_t free_kib = 0, short_b = 0;
+  assert(b != NULL && pl != NULL);
+  for (int guard = 0; guard < 8; guard++) {
+    ui_clear(); ui_app_bar(ft_title_fuse, NULL); fuse_body(0, UI_DIM, ft_checking_card);
+    FuseSlot sl = fuse_slot(b, pl, old, &free_kib, &short_b);
+    fuse_draw_confirm(b, pl, sl, free_kib, short_b);
+    u16 k = wait_keys(KEY_A | KEY_B);
+    if (k & KEY_B) return false;
+    if (sl == SL_NEEDS) continue;
+    if (sl != SL_SHORT) return true;
+    if (fuse_delete_old(b)) old = false;          /* the slot is recomputed without the old file */
+  }
+  return false;
+}
+
+/* ---- Screen 2: progress. TM2 (1024 prescaler) cascades into TM3: seconds = ticks >> 14. ---- */
+typedef struct { int phase; uint32_t last, total; const char* game; bool stopped; } FuseTick;
+
+static void fuse_clock_start(void) {
+  REG_TM2CNT = 0; REG_TM3CNT = 0; REG_TM2D = 0; REG_TM3D = 0;
+  REG_TM3CNT = TM_ENABLE | TM_CASCADE;
+  REG_TM2CNT = TM_ENABLE | TM_FREQ_1024;
+}
+static void fuse_clock_stop(void) { REG_TM2CNT = 0; REG_TM3CNT = 0; }
+static uint32_t fuse_clock_secs(void) {
+  uint32_t hi = REG_TM3D, lo = REG_TM2D;
+  uint32_t hi2 = REG_TM3D;
+  if (hi2 != hi) { hi = hi2; lo = REG_TM2D; }
+  return ((hi << 16) | lo) >> 14;
+}
+
+static void fuse_draw_progress(const FuseTick* t, uint32_t done) {
+  char l[FT_LINE_MAX], c[8];
+  uint32_t w = t->total ? (uint32_t)(((uint64_t)done * 224u) / t->total) : 0u;
+  assert(t->phase >= 0 && t->phase < 4);
+  if (w > 224u) w = 224u;
+  ui_clear(); ui_app_bar(ft_title_fuse, NULL);
+  fuse_body(0, UI_TEXT, ft_phase[t->phase]);
+  m3_rect(6, 40, 6 + 225, 51, g_theme.line);
+  m3_rect(7, 41, 7 + (int)w, 50, g_theme.accent);
+  if (t->phase == FUSE_PH_FINISH) fuse_body(4, UI_TEXT, ft_rereading);
+  else { ft_line_progress(l, done, t->total); fuse_body(4, UI_TEXT, l); }
+  fmt_clock(fuse_clock_secs(), c);
+  fuse_body(5, UI_DIM, c);
+}
+
+/* Cancel box: A stop (returns false = cancel the run), B go on. */
+static bool fuse_ask_stop(const FuseTick* t, uint32_t done) {
+  const FtBox* bx = &ft_box[FT_BOX_STOP];
+  const char* lines[5];
+  assert(bx->n <= 5);
+  for (int i = 0; i < bx->n; i++) lines[i] = bx->lines[i];
+  show_msg_lines(bx->title, lines, bx->n);
+  ui_hint_bar(ft_hint_stop_l, ft_hint_goon_r);
+  if (wait_keys(KEY_A | KEY_B) & KEY_A) return false;
+  fuse_draw_progress(t, done);
+  return true;
+}
+
+static bool fuse_tick(int phase, uint32_t done, uint32_t total, void* ctx) {
+  FuseTick* t = (FuseTick*)ctx;
+  assert(t != NULL);
+  bool redraw = (phase != t->phase) || done == total || done - t->last >= 65536u || done < t->last;
+  t->phase = phase; t->total = total;
+  key_poll();
+  if (key_hit(KEY_B) && !fuse_ask_stop(t, done)) { t->stopped = true; return false; }
+  if (redraw) { t->last = done; fuse_draw_progress(t, done); }
+  return true;
+}
+
+/* The engine's step 7 reopen: the configured Art ROM again (the remount dropped the open file). */
+static bool fuse_reopen(void* ctx) {
+  char ar[PATH_MAX];
+  (void)ctx;
+  romart_close();
+  return config_get_art_rom(ar, sizeof(ar)) && romart_open(ar) && romart_status() == RA_OK;
+}
+static bool fuse_rom_rd(void* ctx, uint32_t off, void* dst, uint32_t len) {
+  (void)ctx;
+  return romart_read_raw(off, dst, len);
+}
+
+/* ---- plan: the app header, the record bytes, the ROM header ---- */
+typedef enum { FP_OK, FP_NOT_ROM, FP_CLEAN, FP_OTHER } FuseProbe;
+
+static FuseProbe fuse_prepare(FuseBuf* b, FusePlan* pl) {
+  FcStatus fc;
+  assert(b != NULL && pl != NULL);
+  if (!app_bytes(0, b->app_hdr, sizeof b->app_hdr)) return FP_OTHER;
+  memcpy(b->rec_now, (const void*)&g_pls_fuse, sizeof b->rec_now);
+  if (!romart_read_raw(0, b->rom_hdr, sizeof b->rom_hdr)) return FP_NOT_ROM;
+  fc = fuse_plan((const uint8_t*)(const void*)g_pls_fuse.magic, g_pls_fuse.app_len,
+                 (uint32_t)&g_pls_fuse - CART_BASE, b->app_hdr, b->rec_now, s_fuse_crc,
+                 b->rom_hdr, romart_size(), pl);
+  log_line("fuse: plan fc=%d", (int)fc);
+  if (fc == FC_OK) return FP_OK;
+  if (fc == FC_NOT_RETAIL || fc == FC_WRONG_SIZE) return FP_NOT_ROM;
+  return fc == FC_BAD_APP ? FP_CLEAN : FP_OTHER;
+}
+
+/* ---- Screen 3: result. Every outcome writes one log line first. ---- */
+static void fuse_draw_ok(const FuseBuf* b, const FuseResult* r) {
+  char l[FT_LINE_MAX];
+  fuse_body(0, UI_TEXT, ft_ok_1);
+  ft_line_crc(l, r->crc32);        fuse_body(1, UI_TEXT, l);
+  fuse_body(2, UI_TEXT, ft_ok_2);  fuse_body(3, UI_TEXT, ft_ok_3);
+  ft_line_outpath(l, b->folder);   fuse_body(4, UI_TEXT, l);
+  fuse_body(5, UI_TEXT, ft_ok_keep);
+  if (!r->pat_cleared) fuse_body(6, UI_WARN, ft_ok_cache);
+}
+
+static void fuse_draw_unverified(const FuseResult* r) {
+  char l[FT_LINE_MAX];
+  fuse_body_lines(&ft_body[FT_BODY_UNVERIFIED], 0);
+  if (r->why == UV_SAMPLE) ft_line_resample(l, r->fail_at);
+  else snprintf(l, sizeof l, "%s", ft_uv_why[r->why <= UV_SAMPLE ? r->why : 0]);
+  fuse_body(5, UI_WARN, l);
+}
+
+/* A failure that left the card alone: one reason line (or two), then "Nothing else ... changed". */
+static void fuse_draw_fail(const FuseResult* r) {
+  char l[FT_LINE_MAX];
+  int row = 1;
+  switch (r->st) {
+    case FU_IO:        ft_line_write_failed(l, r->fail_at); fuse_body(0, UI_WARN, l); break;
+    case FU_VERIFY:    ft_line_check_failed(l, r->fail_at); fuse_body(0, UI_WARN, l); break;
+    case FU_FRAGMENTED:
+      fuse_body(0, UI_WARN, ft_frag_1);
+      ft_line_pieces(l, r->runs); fuse_body(1, UI_WARN, l); row = 2; break;
+    case FU_NO_SPACE:  fuse_body(0, UI_WARN, "Not enough free space."); break;
+    default:           fuse_body(0, UI_WARN, ft_stopped); break;
+  }
+  fuse_body_lines(&ft_body[FT_BODY_NOTHING], row);
+}
+
+static void fuse_result_screen(const FuseBuf* b, const FuseResult* r) {
+  assert(b != NULL && r != NULL);
+  ui_clear(); ui_app_bar(ft_title_fuse, NULL);
+  switch (r->st) {
+    case FU_OK:          fuse_draw_ok(b, r); break;
+    case FU_UNVERIFIED:  fuse_draw_unverified(r); break;
+    case FU_SHARED_CHAIN: fuse_body_lines(&ft_body[FT_BODY_SHARED], 0); break;
+    case FU_SWAP:
+      fuse_body(0, UI_WARN, FUSE_SWAP_LINE1); fuse_body(1, UI_TEXT, FUSE_SWAP_LINE2);
+      fuse_body(2, UI_TEXT, FUSE_SWAP_LINE3); fuse_body(3, UI_TEXT, FUSE_SWAP_LINE4); break;
+    default:             fuse_draw_fail(r); break;
+  }
+  if (r->st == FU_OK) ui_hint_bar(ft_hint_exit_l, ft_hint_back_r);
+  else ui_hint_bar(NULL, ft_hint_back_r);
+  for (;;) {
+    u16 k = wait_keys(KEY_A | KEY_B);
+    if ((k & KEY_A) && r->st == FU_OK) flashcartio_reboot();   /* no return on Omega/EverDrive */
+    if (k & KEY_B) return;
+  }
+}
+
+/* Run the engine with the Screen-2 callbacks. */
+static FuStatus fuse_run(FuseBuf* b, const FusePlan* pl, uint8_t* scratch, FuseResult* r) {
+  FuseTick t = { -1, 0, pl->total, romart_game(), false };
+  FuseJob job = { pl, app_bytes, fuse_rom_rd, NULL, s_fs, fuse_reopen, NULL, b->app_path,
+                  FUSE_TMP, b->out, FUSE_PAT, scratch, FUSE_BUF_OFF, fuse_tick, &t };
+  FuStatus st;
+  assert(pl != NULL && r != NULL);
+  fuse_clock_start();
+  fuse_draw_progress(&t, 0);
+  s_fuse_done = 1;
+  st = fuse_sd_run(&job, r);
+  s_fuse_done = 2;
+  fuse_clock_stop();
+  log_line("fuse: %s %s st=%d runs=%u crc=%08X at=%u why=%d t=%us", t.game, b->out, (int)st,
+           (unsigned)r->runs, (unsigned)r->crc32, (unsigned)r->fail_at, (int)r->why,
+           (unsigned)fuse_clock_secs());
+  (void)log_flush_to_sd(LOG_PATH);
+  return st;
+}
+
+/* The pick of Settings > Fuse > A on the ready row. */
+static void fuse_flow(void) {
+  uint32_t cap = 0;
+  uint8_t* buf = app_borrow_save(&cap);
+  FusePlan pl;
+  bool old = false;
+  assert(s_fs != NULL);
+  if (!s_fs || !buf || cap < FUSE_BUF_OFF + sizeof(FuseBuf)) return;
+  FuseApp fa = { g_pls_fuse.app_len, g_pls_fuse.app_crc, (uint32_t)&g_pls_fuse - CART_BASE, buf, FUSE_BUF_OFF };
+  FuseBuf* b = (FuseBuf*)(void*)(buf + FUSE_BUF_OFF);
+  if (!config_get_art_rom(b->rom_path, sizeof b->rom_path)) b->rom_path[0] = 0;
+  if (fuse_locate(&fa, b, &old)) {
+    FuseProbe pr = fuse_prepare(b, &pl);
+    if (pr == FP_NOT_ROM) { show_msg("Not a supported", "Pokemon ROM"); ui_hint_bar(NULL, ft_hint_back_r); (void)wait_keys(KEY_B); }
+    else if (pr == FP_CLEAN) (void)box_wait(FT_BOX_CLEAN, NULL, false);
+    else if (pr == FP_OTHER) { FuseResult r = { FU_PLAN, 0, false, 0, 0, 0 }; fuse_result_screen(b, &r); }
+    else if (fuse_confirm(b, &pl, old)) {
+      (void)fuse_run(b, &pl, buf, &s_fuse_res);
+      fuse_result_screen(b, &s_fuse_res);
+    }
+  }
+  if (romart_status() != RA_OK) art_attach();     /* the engine's remount can drop the open Art ROM */
+}
+
+
 static void app_settings(void) {
-  static const char* labels[11] = { "Style", "Palette", "Menu Layout", "Animations",
+  static const char* labels[12] = { "Style", "Palette", "Menu Layout", "Animations",
                                     "Sound", "Backups", "Quick Mix", "Show .bak",
-                                    "1-Tap backup", "Art ROM", "About" };
+                                    "1-Tap backup", "Art ROM", "Fuse", "About" };
   int sel = 0; bool dirty = true;
   while (1) {
     if (dirty) {
@@ -2701,8 +3139,9 @@ static void app_settings(void) {
       siprintf(tag, "%s/%s", ui_style_name(g_style), ui_palette_name(g_palette));
       ui_app_bar("Settings", tag);
       char val[48];
-      for (int i = 0; i < 11; i++) {
-        int y = 17 + i * 12; bool s = (i == sel);
+      FtRow frow = fuse_row_state();
+      for (int i = 0; i < 12; i++) {
+        int y = 17 + i * 11; bool s = (i == sel);
         switch (i) {
           case 0: siprintf(val, "< %s >", ui_style_name(g_style)); break;
           case 1: siprintf(val, "< %s >", ui_palette_name(g_palette)); break;
@@ -2717,13 +3156,15 @@ static void app_settings(void) {
                   else if (romart_is_fused()) siprintf(val, "Built in: %s", romart_game());
                   else siprintf(val, "Built in: unusable");
                   break;
+          case 10: siprintf(val, "%s", ft_row[frow].value ? ft_row[frow].value : romart_game()); break;
           default: siprintf(val, "v0.9"); break;
         }
         u16 link = (i == 5 && !config_get_make_backups()) ? g_theme.warn : g_theme.text;
         ui_text_sel(6, y, 228, s, link, labels[i]);
         ui_text(232 - (int)strlen(val) * 8, y, s ? sel_bar_ink() : g_theme.accent, val);
       }
-      if (s_img_fused && sel == 9) ui_hint_bar("A info", "B back");
+      if (sel == 10) ui_hint_bar(ft_row[frow].left, ft_row[frow].right);
+      else if (s_img_fused && sel == 9) ui_hint_bar("A info", "B back");
       else ui_hint_bar("<> change  A pick ROM", "B back");
       ui_overlay();
       dirty = false;
@@ -2744,6 +3185,7 @@ static void app_settings(void) {
       }
       continue;
     }
+    if (sel == 10) { if (hit & KEY_A) fuse_row_a(); continue; }
     if (sel == 9 && (hit & KEY_A)) { pick_art_rom(); continue; }
     if (sel == 9 && (hit & KEY_SELECT)) { romart_close(); config_set_art_rom(""); continue; }
     int d = (mv & KEY_RIGHT) ? 1 : (mv & KEY_LEFT) ? -1 : 0;
@@ -2770,8 +3212,8 @@ static void app_settings(void) {
         default: break;
       }
     }
-    else if (mv & KEY_UP)   sel = (sel + 10) % 11;
-    else if (mv & KEY_DOWN) sel = (sel + 1) % 11;
+    else if (mv & KEY_UP)   sel = (sel + 11) % 12;
+    else if (mv & KEY_DOWN) sel = (sel + 1) % 12;
   }
 }
 
@@ -2915,6 +3357,7 @@ int main(void) {
   FATFS fs;
   FRESULT fr = f_mount(&fs, "", 1);
   if (fr != FR_OK) { log_line("f_mount failed (fr=%d)", fr); halt_msg("SD mount failed!"); }
+  s_fs = &fs;                       /* main never returns: the fuse screen's FATFS handle */
   log_line("SD mounted OK");
 
   /* Keep the SD root tidy: all app files live in APP_DIR (created if missing). */
