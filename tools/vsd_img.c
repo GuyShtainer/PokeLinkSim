@@ -17,6 +17,7 @@
  *   vsd_img list IMG
  *   vsd_img patch IMG PATH FILE
  *   vsd_img cat IMG PATH            (file bytes to stdout)
+ *   vsd_img ls IMG DIR              (DIR's entries in raw f_readdir order, one name per line)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -376,6 +377,37 @@ int vsdimg_cat(const char* img_path, const char* target_path, FILE* out) {
   return rc;
 }
 
+/* ============================= ls =============================================== */
+
+/* Upper bound on the entries one ls prints (golden rule 2). */
+#define LS_MAX_ENTRIES 4096
+
+int vsdimg_ls(const char* img_path, const char* dir_path, FILE* out) {
+  if (!img_path || !dir_path || !out) return 1;
+  if (load_image(img_path) < 0) return 1;
+  FRESULT fr = f_mount(&s_fs, "", 1);
+  if (fr != FR_OK) { fprintf(stderr, "vsd_img: f_mount %s failed (fr=%d)\n", img_path, fr); return 1; }
+  DIR d;
+  fr = f_opendir(&d, dir_path);
+  if (fr != FR_OK) {
+    fprintf(stderr, "vsd_img: f_opendir %s failed (fr=%d)\n", dir_path, fr);
+    f_mount(0, "", 0);
+    return 1;
+  }
+  int rc = 0;
+  for (int i = 0; i < LS_MAX_ENTRIES; i++) {
+    FILINFO fno;
+    fr = f_readdir(&d, &fno);
+    if (fr != FR_OK) { rc = 1; break; }
+    if (fno.fname[0] == '\0') break;   /* end of directory */
+    if (fprintf(out, "%s\n", fno.fname) < 0) { rc = 1; break; }
+  }
+  (void)f_closedir(&d);   /* read-only */
+  f_mount(0, "", 0);
+  if (rc) fprintf(stderr, "vsd_img: listing %s failed\n", dir_path);
+  return rc;
+}
+
 /* ============================= CLI =============================================== */
 
 #ifndef VSD_IMG_NO_MAIN
@@ -385,8 +417,9 @@ static void usage(const char* argv0) {
     "  %s mkimg OUT.img SIZE_MB [TEMPLATE_DIR [APP_DIR]]\n"
     "  %s list IMG\n"
     "  %s patch IMG PATH FILE\n"
-    "  %s cat IMG PATH\n",
-    argv0, argv0, argv0, argv0);
+    "  %s cat IMG PATH\n"
+    "  %s ls IMG DIR\n",
+    argv0, argv0, argv0, argv0, argv0);
 }
 
 int main(int argc, char** argv) {
@@ -409,6 +442,10 @@ int main(int argc, char** argv) {
   if (strcmp(argv[1], "cat") == 0) {
     if (argc != 4) { usage(argv[0]); return 2; }
     return vsdimg_cat(argv[2], argv[3], stdout) ? 1 : 0;
+  }
+  if (strcmp(argv[1], "ls") == 0) {
+    if (argc != 4) { usage(argv[0]); return 2; }
+    return vsdimg_ls(argv[2], argv[3], stdout) ? 1 : 0;
   }
   usage(argv[0]);
   return 2;

@@ -40,4 +40,9 @@ int vsdimg_patch(const char* img_path, const char* target_path, const char* src_
  * (what the chains compare against). Nonzero if the file does not exist. */
 int vsdimg_cat(const char* img_path, const char* target_path, FILE* out);
 
+/* Mount `img_path` and print the entries of `dir_path` (no "." / ".."), one name per
+ * line, in the RAW f_readdir order (unlike vsdimg_list, which sorts everything). This is
+ * the order the app's directory scan sees. */
+int vsdimg_ls(const char* img_path, const char* dir_path, FILE* out);
+
 #endif /* VSD_IMG_H */

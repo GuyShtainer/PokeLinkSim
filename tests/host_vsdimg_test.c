@@ -276,6 +276,39 @@ int main(void) {
     free(nl);
   }
 
+  /* --- ls + fixed card order: files created in REVERSE name order land in the image
+   * sorted by name (host_walk qsorts), and `ls` shows the raw f_readdir order -------- */
+  {
+    const char* names[] = { "zeta", "mid", "alpha", "Beta" };
+    char cmd[512];
+    snprintf(cmd, sizeof cmd, "rm -rf /tmp/host_vsdimg_ord && mkdir -p /tmp/host_vsdimg_ord/tpl/sub");
+    CHECK(system(cmd) == 0, "cannot create the ordering template");
+    for (int i = 0; i < 4; i++) {
+      char p[256];
+      snprintf(p, sizeof p, "/tmp/host_vsdimg_ord/tpl/%s.txt", names[i]);
+      write_host_file(p, "x");
+      snprintf(p, sizeof p, "/tmp/host_vsdimg_ord/tpl/sub/%s.txt", names[i]);
+      write_host_file(p, "y");
+    }
+    CHECK(vsdimg_mkimg("/tmp/host_vsdimg_ord.img", 16, "/tmp/host_vsdimg_ord/tpl", NULL) == 0,
+          "mkimg of the ordering template failed");
+    FILE* lf = fopen("/tmp/host_vsdimg_ord.ls", "w");
+    CHECK(lf != NULL && vsdimg_ls("/tmp/host_vsdimg_ord.img", "/", lf) == 0, "ls / failed");
+    if (lf) fclose(lf);
+    char* ls = slurp("/tmp/host_vsdimg_ord.ls", NULL);
+    CHECK(ls != NULL && strcmp(ls, "Beta.txt\nalpha.txt\nmid.txt\nsub\nzeta.txt\n") == 0,
+          "ls / not in sorted creation order: [%s]", ls ? ls : "(null)");
+    free(ls);
+    lf = fopen("/tmp/host_vsdimg_ord.ls2", "w");
+    CHECK(lf != NULL && vsdimg_ls("/tmp/host_vsdimg_ord.img", "/sub", lf) == 0, "ls /sub failed");
+    if (lf) fclose(lf);
+    ls = slurp("/tmp/host_vsdimg_ord.ls2", NULL);
+    CHECK(ls != NULL && strcmp(ls, "Beta.txt\nalpha.txt\nmid.txt\nzeta.txt\n") == 0,
+          "ls /sub not in sorted creation order: [%s]", ls ? ls : "(null)");
+    free(ls);
+    CHECK(vsdimg_ls("/tmp/host_vsdimg_ord.img", "/nope", stdout) != 0, "ls of a missing dir must fail");
+  }
+
   if (fails) { printf("%d FAILED\n", fails); return 1; }
   printf("all vsd_img tests passed\n");
   return 0;
