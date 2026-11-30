@@ -206,9 +206,32 @@ static FuStatus dir_of_tmp(Ctx* c) {
   return FU_OK;
 }
 
+/* m1: a tmp left by a cut may have a garbled chain (a torn FAT sector). f_unlink would follow it
+ * and free clusters of other files. Walk the chain read-only first: it must hold exactly
+ * ceil(size / cluster) clusters in a link map that fits. Anything else: unlink nothing. */
+static FuStatus stale_chain_ok(Ctx* c) {
+  FRESULT fr = f_open(c->fp, c->j->tmp, FA_READ);
+  uint32_t used, i, walked = 0u, want, csz;
+  if (fr != FR_OK) return missing(fr) ? FU_OK : FU_IO;
+  c->map[0] = MAP_DWORDS;
+  c->fp->cltbl = c->map;
+  fr = f_lseek(c->fp, CREATE_LINKMAP);
+  used = c->map[0];
+  c->fp->cltbl = 0;
+  csz = (uint32_t)c->fp->obj.fs->csize * FF_MAX_SS;
+  want = (uint32_t)((f_size(c->fp) + csz - 1u) / csz);
+  (void)f_close(c->fp);
+  if (fr == FR_DISK_ERR) return FU_IO;
+  if (fr != FR_OK || used < 2u || used > MAP_DWORDS) return FU_SHARED_CHAIN;
+  for (i = 0u; i + 2u < used && i < MAP_DWORDS; i += 2u) walked += c->map[1u + i];
+  return walked == want ? FU_OK : FU_SHARED_CHAIN;
+}
+
 static FuStatus stage_stale(Ctx* c) {
   FuStatus st = fuse_sd_shared_chain(c->fp, c->j->tmp, c->j->out);
   FRESULT fr;
+  if (st != FU_OK) return st;
+  st = stale_chain_ok(c);
   if (st != FU_OK) return st;
   fr = f_unlink(c->j->tmp);
   if (fr != FR_OK && !missing(fr)) return FU_IO;

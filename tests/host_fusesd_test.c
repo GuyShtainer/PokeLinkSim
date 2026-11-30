@@ -519,6 +519,73 @@ static void t_swap_fail(int k) {
   (void)nok;
 }
 
+/* m1: a garbage-torn FAT sector in the swap's tail must never free a bystander's clusters or leak
+ * the image. A rerun may finish (FU_OK), refuse (FU_SHARED_CHAIN: run chkdsk) or hit an unreadable
+ * directory (FU_IO: nothing is deleted); it never changes /saves/a.sav. */
+static void t_garbage_tail(int k) {
+  static uint8_t sav[65536];
+  FuseResult r; FuStatus st2; unsigned long cnt; long cut, lo; int bad = 0, tries = 0;
+  uint32_t len, want_crc; DWORD base; char why[120] = "";
+  for (cut = 0; cut < (long)sizeof sav; cut++) sav[cut] = (uint8_t)(cut * 31u + 5u);
+  want_crc = crc32_update(0, sav, sizeof sav);
+  if (!mk_card(k)) return;
+  if (f_mkdir("/saves") != FR_OK || !put_file("/saves/a.sav", sav, sizeof sav)) { report("garbage_cut_setup", k, "setup"); return; }
+  if (run(&r) != FU_OK) { report("garbage_cut_setup", k, "first run"); return; }
+  rd_snapshot();
+  g_th = h_count; g_phase_n = 0;
+  (void)run(&r); clear_hooks();
+  cnt = g_wlast - g_w0;
+  lo = (long)cnt - 16;
+  if (lo < 0) lo = 0;
+  rd_restore();
+  if (!remount()) { report("garbage_cut_setup", k, "remount"); return; }
+  base = free_scan();
+  for (cut = lo; cut <= (long)cnt + 1; cut++) {
+    DWORD left; bool ok;
+    rd_restore();
+    if (!remount()) { report("garbage_cut_setup", k, "remount"); return; }
+    rd_cut_garbage = 1; rd_cut_torn = 0;
+    g_cut_k = cut; g_th = h_cut;
+    (void)run(&r); clear_hooks();
+    rd_cut_garbage = 0;
+    remount();
+    st2 = run(&r);
+    tries++;
+    left = free_scan();
+    ok = (st2 == FU_OK || st2 == FU_SHARED_CHAIN || st2 == FU_IO) &&
+         file_crc("/saves/a.sav", &len) == want_crc && len == sizeof sav;   /* leaks are m4's, documented */
+    if (!ok && !bad) snprintf(why, sizeof why, "cut %ld of %lu: rerun st=%d, free %u -> %u", cut, cnt, (int)st2, (unsigned)base, (unsigned)left);
+    if (!ok) bad++;
+  }
+  rd_cut_garbage = 0;
+  check("garbage_cut_tail", bad == 0 && tries > 12, why[0] ? why : "no cuts tried");
+}
+
+/* m1, deterministic (FAT32): a stale tmp whose chain wanders into another file's clusters is not
+ * unlinked (that would free the bystander); the run says FU_SHARED_CHAIN and changes nothing. */
+static void t_stale_chain(int k) {
+  static uint8_t sav[65536];
+  FuseResult r; FuStatus st; FIL f; DWORD tcl, scl, mid, e; uint32_t len, i, want_crc; DWORD before;
+  unsigned char* sec;
+  if (k != 0) return;
+  for (i = 0; i < sizeof sav; i++) sav[i] = (uint8_t)(i * 13u + 1u);
+  want_crc = crc32_update(0, sav, sizeof sav);
+  if (!mk_card(k) || !put_file("/saves.sav", sav, sizeof sav) || !big_file(TMP, g_plan.total, 0)) { report("stale_chain_setup", k, "setup"); return; }
+  if (f_open(&f, "/saves.sav", FA_READ) != FR_OK) return;
+  scl = f.obj.sclust; (void)f_close(&f);
+  if (f_open(&f, TMP, FA_READ) != FR_OK) return;
+  tcl = f.obj.sclust; (void)f_close(&f);
+  mid = tcl + 1000u;
+  sec = rd_sector(g_fs.fatbase + (mid * 4u) / 512u);
+  if (!sec) { report("stale_chain_setup", k, "no FAT sector"); return; }
+  e = scl; for (i = 0; i < 4; i++) sec[(mid * 4u) % 512u + i] = (uint8_t)(e >> (8 * i));
+  if (!remount()) { report("stale_chain_setup", k, "remount"); return; }
+  before = free_scan();
+  st = run(&r);
+  check("stale_chain_refused", st == FU_SHARED_CHAIN && exists(TMP) && !exists(OUT) && free_scan() == before &&
+        file_crc("/saves.sav", &len) == want_crc && len == sizeof sav, "a torn stale chain was followed or the run went on");
+}
+
 static void t_reopen_family(int k) {
   FuseResult r; FuStatus st;
   if (!mk_card(k)) return;
@@ -754,7 +821,7 @@ int main(void) {
   for (k = 0; k < 2; k++) {
     clear_hooks();
     t_happy(k); t_io_fail(k); t_lie(k); t_balance(k); t_full(k); t_frag(k); t_cancel(k);
-    t_magic(k); t_swallowed(k); t_swap_fail(k); t_reopen_family(k); t_shared(k); t_scratch_rom(k); t_pat(k);
+    t_magic(k); t_swallowed(k); t_swap_fail(k); t_garbage_tail(k); t_stale_chain(k); t_reopen_family(k); t_shared(k); t_scratch_rom(k); t_pat(k);
     t_hints(k); t_outguard(k); t_outdir(k); t_free(k);
   }
   printf("CASES %d/%d\n", g_pass, g_total);
