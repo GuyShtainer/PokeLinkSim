@@ -58,6 +58,7 @@ int main(void) {
   check(strlen(ft_hint_ok_l) + 1 + strlen(ft_hint_back_r) <= FT_HINT_MAX, "hint ok/back");
   check(strlen(ft_hint_exit_l) + 1 + strlen(ft_hint_back_r) <= FT_HINT_MAX, "hint exit/back");
   lim(ft_foot_pick, FT_HINT_MAX, "picker footer");
+  lim(ft_pick_title, 14, "picker title");   /* 14 = strlen("Art ROM (.gba)") */
   lim(ft_hint_stop_r, FT_HINT_MAX, "progress hint");
   check(strcmp(ft_makes, "Makes PokeLinkSim.gba in") == 0, "makes line text");
   /* builders at their worst */

@@ -45,6 +45,7 @@ extern const FtBox ft_body[FT_BODY_N];
 
 /* ---- fixed strings ---- */
 extern const char ft_title_fuse[];           /* "Fuse ROM" */
+extern const char ft_pick_title[];           /* "Started file": the fuse picker header */
 extern const char ft_checking_card[];        /* "Checking card..." */
 extern const char ft_hint_fuse_l[], ft_hint_back_r[], ft_hint_delete_l[], ft_hint_stop_l[],
                   ft_hint_goon_r[], ft_hint_stop_r[], ft_hint_exit_l[], ft_hint_info_l[], ft_hint_ok_l[];

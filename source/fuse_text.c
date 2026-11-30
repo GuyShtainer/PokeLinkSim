@@ -82,6 +82,7 @@ const FtBox ft_body[FT_BODY_N] = {
 
 const char ft_uv_old_gone[]      = "Old file may be gone.";   /* 21: same words as FUSE_SWAP_LINE3 */
 const char ft_title_fuse[]       = "Fuse ROM";
+const char ft_pick_title[]       = "Started file";
 const char ft_checking_card[]    = "Checking card...";
 const char ft_hint_fuse_l[]      = "A fuse";
 const char ft_hint_back_r[]      = "B back";

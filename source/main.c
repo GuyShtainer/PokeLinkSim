@@ -2649,10 +2649,10 @@ static bool fuse_app_ok(void) {
 /* ---- Settings -> Art ROM: pick a retail .gba the app reads icons/wallpapers/glove from ----
  * Browses with the shared g_cwd/g_entries but never persists the cwd (the save browser's
  * last_dir must be untouched) and restores g_cwd on every exit. */
-static void render_rom_list(int sel, int top, const char* foot) {
+static void render_rom_list(int sel, int top, const char* title, const char* foot) {
   char line[48], nbuf[40], hdr[40];
   ui_clear();
-  siprintf(line, "Art ROM (.gba)  %s", g_cwd);
+  siprintf(line, "%s  %s", title, g_cwd);
   ui_truncate(hdr, line, 29);
   ui_text(2, HDR_Y, UI_TITLE, hdr);
   ui_panel(0, 12, 240, 134, UI_PANEL, UI_BORDER);
@@ -2700,11 +2700,11 @@ static bool art_rom_try(const char* path) {  /* register path; on failure reopen
  * (accept shows its own message). allow_clear: SELECT ends it with PG_CLEAR. B at the root ends it with PG_NONE.
  * Restores g_cwd and clears the panel cache on every exit. */
 typedef enum { PG_NONE, PG_PICK, PG_CLEAR } PickRes;
-static PickRes pick_gba(char out[PATH_MAX], const char* foot, bool allow_clear, const char* start,
+static PickRes pick_gba(char out[PATH_MAX], const char* title, const char* foot, bool allow_clear, const char* start,
                         bool (*accept)(const char* path)) {
   char saved[PATH_MAX];
   PickRes res = PG_NONE;
-  assert(out != NULL && foot != NULL && accept != NULL);
+  assert(out != NULL && title != NULL && foot != NULL && accept != NULL);
   strcpy(saved, g_cwd);
   if (start) strcpy(g_cwd, start); else art_rom_start_dir();
   if (browse_scan_kind(BR_GBA) < 0) { strcpy(g_cwd, saved); return PG_NONE; }
@@ -2716,7 +2716,7 @@ static PickRes pick_gba(char out[PATH_MAX], const char* foot, bool allow_clear, 
     if (sel < top) top = sel;
     if (sel >= top + TRADE_LIST_ROWS) top = sel - TRADE_LIST_ROWS + 1;
     if (top < 0) top = 0;
-    if (dirty) { render_rom_list(sel, top, foot); dirty = false; }
+    if (dirty) { render_rom_list(sel, top, title, foot); dirty = false; }
     vsync();
     u16 mv  = key_repeat(KEY_UP | KEY_DOWN);
     u16 hit = key_hit(KEY_LEFT | KEY_RIGHT | KEY_L | KEY_R | KEY_A | KEY_B | KEY_SELECT);
@@ -2749,7 +2749,7 @@ static PickRes pick_gba(char out[PATH_MAX], const char* foot, bool allow_clear, 
 
 static void pick_art_rom(void) {
   char picked[PATH_MAX];
-  if (pick_gba(picked, "A pick  B up/back  SEL none", true, NULL, art_rom_try) == PG_CLEAR) {
+  if (pick_gba(picked, "Art ROM (.gba)", "A pick  B up/back  SEL none", true, NULL, art_rom_try) == PG_CLEAR) {
     romart_close(); config_set_art_rom(""); config_save(CONFIG_PATH);
   }
 }
@@ -2849,7 +2849,7 @@ static bool fuse_locate(const FuseApp* fa, FuseBuf* b, bool* old) {
   s_fuse_refused = 0;
   if (fuse_sd_find_hint(fa, b->app_path) != FU_OK) {
     if (box_wait(FT_BOX_WHICH, NULL, true) & KEY_B) return false;
-    if (pick_gba(b->app_path, ft_foot_pick, false, dir_exists(APP_DIR) ? APP_DIR : "/", accept_app) != PG_PICK)
+    if (pick_gba(b->app_path, ft_pick_title, ft_foot_pick, false, dir_exists(APP_DIR) ? APP_DIR : "/", accept_app) != PG_PICK)
       return false;
   }
   if (!fuse_out_path(b)) return false;
