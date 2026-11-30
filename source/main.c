@@ -2942,7 +2942,7 @@ static bool fuse_confirm(FuseBuf* b, const FusePlan* pl, bool old) {
 }
 
 /* ---- Screen 2: progress. TM2 (1024 prescaler) cascades into TM3: seconds = ticks >> 14. ---- */
-typedef struct { int phase; uint32_t last, total; const char* game; bool stopped; } FuseTick;
+typedef struct { int phase; uint32_t last, total; const char* game; bool stopped; bool b_off; } FuseTick;
 
 static void fuse_clock_start(void) {
   REG_TM2CNT = 0; REG_TM3CNT = 0; REG_TM2D = 0; REG_TM3D = 0;
@@ -2990,8 +2990,12 @@ static bool fuse_tick(int phase, uint32_t done, uint32_t total, void* ctx) {
   assert(t != NULL);
   bool redraw = (phase != t->phase) || done == total || done - t->last >= 65536u || done < t->last;
   t->phase = phase; t->total = total;
-  key_poll();
-  if (key_hit(KEY_B) && !fuse_ask_stop(t, done)) { t->stopped = true; return false; }
+  key_poll();                                     /* between chunks only: B is read held, not as an edge */
+  if (!key_is_down(KEY_B)) t->b_off = false;
+  else if (!t->b_off) {
+    if (!fuse_ask_stop(t, done)) { t->stopped = true; return false; }
+    t->b_off = true;                              /* "go on": ask again only after B was let go */
+  }
   if (redraw) { t->last = done; fuse_draw_progress(t, done); }
   return true;
 }
@@ -3084,7 +3088,7 @@ static void fuse_result_screen(const FuseBuf* b, const FuseResult* r) {
 
 /* Run the engine with the Screen-2 callbacks. */
 static FuStatus fuse_run(FuseBuf* b, const FusePlan* pl, uint8_t* scratch, FuseResult* r) {
-  FuseTick t = { -1, 0, pl->total, romart_game(), false };
+  FuseTick t = { FUSE_PH_PREPARE, 0, pl->total, romart_game(), false, false };
   FuseJob job = { pl, app_bytes, fuse_rom_rd, NULL, s_fs, fuse_reopen, NULL, b->app_path,
                   FUSE_TMP, b->out, FUSE_PAT, scratch, FUSE_BUF_OFF, fuse_tick, &t };
   FuStatus st;

@@ -17,6 +17,7 @@ Steps (comma separated):
               the first frame of what the key started)
   !knob:NAME=VAL  set a VsdImage fault field from now on (protect, fail_all_writes, fail_write_in, fail_at,
                   lie_after, lie_writes, fail_reads_after, fail_read_at; anything else is a RunnerError)
+  flip32:OFF      invert the u32 at cartridge offset OFF (0x08000000+OFF): the "patched running image" case
   peek32:SYM+OFF:NAME  write the u32 at SYM+OFF as 8 hex digits to DIR/NAME.txt
   until:SYM>=VAL:MAXF   run one frame at a time until the u16 at symbol SYM is >= VAL (RunnerError after MAXF frames)
 Every step appends a line "idx step frames tx" to DIR/trace.txt (and stdout): a caption is a
@@ -159,6 +160,9 @@ def run_steps(runner: Runner, steps: str, out: Path) -> list[str]:
             run_until0(runner, untilz.group(1), int(untilz.group(2)))
         elif until:
             run_until(runner, until.group(1), int(until.group(2), 0), int(until.group(3)))
+        elif step.startswith("flip32:"):
+            addr = 0x08000000 + int(step[7:], 0)
+            runner.core.memory.u32.raw_write(addr, runner.core.memory.u32.raw_read(addr) ^ 0xFFFFFFFF)
         elif step.startswith("peek32:"):
             pk = PEEK_RE.match(step)
             if not pk:
