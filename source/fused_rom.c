@@ -21,7 +21,7 @@
  * patch its u32 fields in place. Initialised element-wise: this initialiser is the ONE copy of the magic in the whole image. Zeros except the
  * magic: the unfused state; the post-link stamp writes app_len and app_crc. */
 const volatile PlsFuseRec __attribute__((used, aligned(4))) g_pls_fuse = {
-  { 'P', 'L', 'S', '_', 'F', 'U', 'S', 'E' }, 0u, 0u, 0u, 0u
+  { 'P','L','S','_','F','U','S','E' }, 0u, 0u, 0u, 0u
 };
 
 const volatile uint32_t __attribute__((used, aligned(4))) g_pls_stamp_salt = PLS_STAMP_SALT;
