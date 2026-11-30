@@ -88,9 +88,9 @@ row source/ui.c      380 396 source/ui.c     602 618
 row source/ui.c      398 477 source/ui.c     471 550
 row source/ui.c      479 564 source/ui.c     620 705
 # arrow cursor arrays: the weak attribute dropped and the two symbols renamed (definition lines only).
-row source/box_oam.c  152 190 source/art_fallbacks.c 270 308 '(arrow_cursor_pal|arrow_cursor_tiles|hand_oam_pal|hand_oam_cursor_tiles)\['
+row source/box_oam.c  153 191 source/art_fallbacks.c 270 308 '(arrow_cursor_pal|arrow_cursor_tiles|hand_oam_pal|hand_oam_cursor_tiles)\['
 # L7: the bounce pose of the hand, verbatim (weak attribute dropped, 4-byte alignment added on the definition line).
-row source/box_oam.c  192 225 source/art_fallbacks.c 345 378 '(hand_oam_bounce_tiles)\['
+row source/box_oam.c  193 226 source/art_fallbacks.c 345 378 '(hand_oam_bounce_tiles)\['
 
 eof source/rom_map.c 562; eof source/rom_map.h 348; eof source/rom_mon.c 329; eof source/rom_mon.h 174
 eof source/rom_wallpaper.c 335; eof source/rom_wallpaper.h 211; eof source/rom_hand.c 133; eof source/rom_hand.h 138
