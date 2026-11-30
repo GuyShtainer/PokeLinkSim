@@ -1820,7 +1820,7 @@ static bool tp_load_side(TpCtx* c, int side, const TradeLoc* edit_loc) {
   }
   read_box_wallpapers(c->slot, c->wp);
   int pairno = edit_loc ? tl_find(&g_tlist, side, edit_loc) + 1 : (int)g_tlist.n + 1;
-  siprintf(c->owner, "GAME %d pair %d", side + 1, pairno);
+  siprintf(c->owner, "P%d GAME %d", pairno, side + 1);
   c->party_open = (c->st.focus == TF_PARTY);          /* a party start loc opens the panel */
   c->obj_off = false;
   c->party_drawn = false; c->psel_drawn = -1;
@@ -2117,7 +2117,7 @@ static void tb_side(int x, int y, uint16_t sp, uint8_t lv) {
   char b[24];
   tb_mon(x, y, sp);
   siprintf(b, "%s L%d", gen3_species_name(sp), (int)lv);
-  ui_ptext_fit(x + 18, y + 3, 80, UI_TEXT, b);
+  ui_ptext_fit(x + 22, y + 3, 76, UI_TEXT, b);
 }
 
 /* Header, rows, "+ ADD PAIR" and the two game plates (the only part that draws icons). */
@@ -2191,9 +2191,9 @@ static const char* const tb_menu_items[6] = {
 
 static int tb_menu_pick(void) {
   int sel = 0;
-  ui_panel(50, 22, 140, 88, UI_PANEL, UI_BORDER);
+  ui_panel(38, 22, 164, 88, UI_PANEL, UI_BORDER);
   for (;;) {
-    for (int i = 0; i < 6; i++) ui_text_sel(56, 28 + i * 13, 128, i == sel, UI_TEXT, tb_menu_items[i]);
+    for (int i = 0; i < 6; i++) ui_text_sel(44, 28 + i * 13, 152, i == sel, UI_TEXT, tb_menu_items[i]);
     vsync();
     u16 mv = key_repeat(KEY_UP | KEY_DOWN);
     u16 hit = key_hit(KEY_A | KEY_B);
