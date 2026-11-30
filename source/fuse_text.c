@@ -88,6 +88,7 @@ const char ft_hint_back_r[]      = "B back";
 const char ft_hint_delete_l[]    = "A delete";
 const char ft_hint_stop_l[]      = "A stop";
 const char ft_hint_goon_r[]      = "B go on";
+const char ft_hint_stop_r[]      = "B stop";
 const char ft_hint_exit_l[]      = "A exit to menu";
 const char ft_hint_info_l[]      = "A info";
 const char ft_hint_ok_l[]        = "A ok";

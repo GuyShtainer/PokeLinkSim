@@ -58,6 +58,7 @@ int main(void) {
   check(strlen(ft_hint_ok_l) + 1 + strlen(ft_hint_back_r) <= FT_HINT_MAX, "hint ok/back");
   check(strlen(ft_hint_exit_l) + 1 + strlen(ft_hint_back_r) <= FT_HINT_MAX, "hint exit/back");
   lim(ft_foot_pick, FT_HINT_MAX, "picker footer");
+  lim(ft_hint_stop_r, FT_HINT_MAX, "progress hint");
   check(strcmp(ft_makes, "Makes PokeLinkSim.gba in") == 0, "makes line text");
   /* builders at their worst */
   ft_line_game(o, "LeafGreen", "BPGE", 0); lim(o, FT_BODY_MAX, "game line");

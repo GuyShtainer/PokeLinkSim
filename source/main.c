@@ -2975,6 +2975,7 @@ static void fuse_draw_progress(const FuseTick* t, uint32_t done) {
   else { ft_line_progress(l, done, t->total); fuse_body(4, UI_TEXT, l); }
   fmt_clock(fuse_clock_secs(), c);
   fuse_body(5, UI_DIM, c);
+  ui_hint_bar(NULL, t->phase == FUSE_PH_FINISH ? NULL : ft_hint_stop_r);
 }
 
 /* Cancel box: A stop (returns false = cancel the run), B go on. */

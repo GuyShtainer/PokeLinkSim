@@ -47,7 +47,7 @@ extern const FtBox ft_body[FT_BODY_N];
 extern const char ft_title_fuse[];           /* "Fuse ROM" */
 extern const char ft_checking_card[];        /* "Checking card..." */
 extern const char ft_hint_fuse_l[], ft_hint_back_r[], ft_hint_delete_l[], ft_hint_stop_l[],
-                  ft_hint_goon_r[], ft_hint_exit_l[], ft_hint_info_l[], ft_hint_ok_l[];
+                  ft_hint_goon_r[], ft_hint_stop_r[], ft_hint_exit_l[], ft_hint_info_l[], ft_hint_ok_l[];
 extern const char ft_foot_pick[];            /* "A pick  B up/back" */
 extern const char ft_replaces_1[], ft_replaces_2[], ft_keep_1[], ft_keep_2[], ft_keep_3[];
 extern const char ft_delete_old_a[];         /* "A = delete the old file" */
