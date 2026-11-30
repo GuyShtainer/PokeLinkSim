@@ -21,7 +21,8 @@ typedef enum {
   SF_ERR_BACKUP,   /* backup copy failed or mismatched               */
   SF_ERR_PARSE,    /* save did not validate                          */
   SF_ERR_RENAME,   /* final rename failed (temp left for recovery)   */
-  SF_ERR_LAYOUT    /* internal: bad offsets / sector math            */
+  SF_ERR_LAYOUT,   /* internal: bad offsets / sector math            */
+  SF_ERR_DUP       /* a location repeated within one side's list     */
 } SfStatus;
 
 const char* sf_status_str(SfStatus s);
