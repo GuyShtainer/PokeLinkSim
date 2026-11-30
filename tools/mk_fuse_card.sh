@@ -8,6 +8,7 @@
 #     --app P      where the running artless file sits on the card (default /gba/PokeLinkSim-artless.gba, deliberately not APP_DIR)
 #     --recent L   first line of /SAVER/Recently play.txt (default: the app path), then two older lines;
 #                  --no-recent omits the file
+#     --flip       flip one byte (outside the header) of the card's copy of the game: not an exact dump
 #     --old FILE   copy FILE to <folder of the app>/PokeLinkSim.gba (the "replace the old output" case)
 # The app file is $APP_GBA (default PokeLinkSim-vsd.gba beside this repo's root, the stamped vsd build).
 # ROMs are copied from $PLS_ROM_DIR, never modified. Nothing ROM-derived is printed.
@@ -20,13 +21,14 @@ APP_GBA="${APP_GBA:-$ROOT/PokeLinkSim-vsd.gba}"
 OUT="$1"; GAME="$2"; shift 2
 MB=64
 case "${1:-}" in ''|--*) ;; *) MB="$1"; shift ;; esac
-PAT=0; APP="/gba/PokeLinkSim-artless.gba"; RECENT=""; HAVE_RECENT=1; OLD=""
+FLIP=0; PAT=0; APP="/gba/PokeLinkSim-artless.gba"; RECENT=""; HAVE_RECENT=1; OLD=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --pat) PAT=1 ;;
     --app) APP="$2"; shift ;;
     --recent) RECENT="$2"; shift ;;
     --no-recent) HAVE_RECENT=0 ;;
+    --flip) FLIP=1 ;;
     --old) OLD="$2"; shift ;;
     *) echo "mk_fuse_card: unknown option $1" >&2; exit 2 ;;
   esac
@@ -45,6 +47,7 @@ trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/saves" "$T/pokelinksim" "$T/roms"
 cp "$ROM_DIR/Emerald.sav" "$T/saves/"
 cp "$ROM_DIR/$GAME.gba" "$T/roms/"
+[ "$FLIP" = 0 ] || printf '\132' | dd of="$T/roms/$GAME.gba" bs=1 seek=4194304 conv=notrunc 2>/dev/null
 printf 'last_dir=/saves\nart_rom=/roms/%s.gba\nanim=0\n' "$GAME" > "$T/pokelinksim/settings.ini"
 AD="$(dirname "$APP")"
 [ "$AD" = "/" ] || mkdir -p "$T$AD"
