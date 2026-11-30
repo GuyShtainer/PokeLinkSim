@@ -151,8 +151,25 @@ static void test_game_label(void) {
   CHECK(strcmp(tl_game_tag4(TG_EMERALD, NULL), "Emer") == 0);
 }
 
+/* L6: the S5 guard (plan 1c b) */
+static void test_given_mismatch(void) {
+  TradeList l; tl_init(&l);
+  uint16_t ga[TL_MAX], gb[TL_MAX];
+  for (int i = 0; i < 3; i++) {
+    TlPair p = pair(bloc(0, i), bloc(1, i)); p.sp[0] = (uint16_t)(100 + i); p.sp[1] = (uint16_t)(200 + i);
+    tl_add(&l, &p); ga[i] = p.sp[0]; gb[i] = p.sp[1];
+  }
+  CHECK(tl_given_mismatch(&l, ga, gb, 3) == -1);
+  ga[2] ^= 1; CHECK(tl_given_mismatch(&l, ga, gb, 3) == 2);      /* side 0 differs on the last row */
+  ga[2] ^= 1; gb[1] ^= 1; CHECK(tl_given_mismatch(&l, ga, gb, 3) == 1);   /* side 1 differs */
+  gb[1] ^= 1; ga[0] ^= 8; gb[2] ^= 8; CHECK(tl_given_mismatch(&l, ga, gb, 3) == 0);   /* the first wins */
+  ga[0] ^= 8; gb[2] ^= 8;
+  CHECK(tl_given_mismatch(&l, ga, gb, 2) == 0 && tl_given_mismatch(&l, ga, gb, 4) == 0);   /* count differs */
+  tl_init(&l); CHECK(tl_given_mismatch(&l, ga, gb, 0) == 0);     /* an empty list never passes */
+}
+
 int main(void) {
-  test_add_full_dup(); test_valid_dup(); test_set_remove(); test_labels(); test_evo(); test_game_label();
+  test_add_full_dup(); test_valid_dup(); test_set_remove(); test_labels(); test_evo(); test_game_label(); test_given_mismatch();
   printf("host_tlist: %d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }
