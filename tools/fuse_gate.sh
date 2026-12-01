@@ -197,7 +197,7 @@ for c in card-noanim card-rom-Emerald card-rom-Emerald-noanim card-rom-Ruby card
 done
 make vsd 2>&1 | tail -1
 "$PY" tools/pls_trade_chain.py --smoke --rom PokeLinkSim-vsd.gba --card card --out "$SCR/smoke" | tee "$SCR/smoke.log"
-grep -qx 'CASES 2/2' "$SCR/smoke.log"
+grep -qx 'CASES 3/3' "$SCR/smoke.log"  # 3 since tui-gaps added the untilz: case (6364ba1)
 "$PY" tools/fuse_e1.py --out "$SCR/e1" | tee "$SCR/e1.log"
 grep -qx 'GAMES 5/5' "$SCR/e1.log"
 E1_LINE="E1 same picture $(grep -x 'GAMES 5/5' "$SCR/e1.log")"
