@@ -27,6 +27,9 @@ bool flashcartio_write_sector(u32 sector, const u8* source, u16 count) {
   switch (active_flashcart) {
 #if FLASHCARTIO_EZFO_ENABLE != 0
     case EZ_FLASH_OMEGA: {
+      /* Same ROM-window refusal as the VSD branch above: a source in 0x08000000..0x0DFFFFFF
+       * is unmapped during the transfer and the Omega would write the bootloader instead. */
+      if ((u32)source >= 0x08000000u && (u32)source <= 0x0DFFFFFFu) return false;
       /* Same guard reads use: blocks SoftReset / ROM-touching IRQs while the
        * cart is in OS mode. _EZFO_writeSectors disables IRQs internally too. */
       flashcartio_is_reading = true;

@@ -18,7 +18,9 @@ devices; never share or upload it.
 Exit codes (shared with source/fuse_core.h): 0 ok, 1 I/O or usage, 2 not a pinned retail ROM
 (or the output would overwrite an input), 3 already fused (use --force), 4 over 20 MiB,
 5 not a stamped PokeLinkSim build / no single record / stamp mismatch / bad --check,
-6 the record's magic occurs inside the game, 7 not a full 16 MiB file.
+6 the record's magic occurs inside the game, 7 not a full 16 MiB file,
+8 OUT exists and is not a fused PokeLinkSim (script-only), 9 a supported header but not an exact
+dump (script-only).
 """
 from __future__ import annotations
 
@@ -47,6 +49,8 @@ DEFAULT_NAME = "PokeLinkSim.gba"
 # Exit codes = FcStatus in source/fuse_core.h.
 OK, E_IO, E_NOT_RETAIL, E_FUSED, E_BIG, E_APP, E_MAGIC, E_SIZE = range(8)
 E_OUT = 8                            # script-only (not an FcStatus): OUT exists and is not a fused PokeLinkSim
+E_NOT_EXACT = 9                      # script-only: a supported header, but not an exact dump (9b-6d)
+KNOWN_C = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "source", "rom_known.c")
 
 # Same facts as source/rom_map.c (k_versions, k_retail_title); --tables-from checks the drift.
 VERSIONS = {("BPEE", 0): "EMERALD", ("AXVE", 0): "RUBY", ("AXVE", 1): "RUBY",
@@ -129,8 +133,43 @@ def is_retail(hdr: bytes) -> bool:
     return kind is not None and bytes(hdr[0xA0:0xAC]) == TITLES[kind]
 
 
+def load_known(c_path: str = KNOWN_C) -> dict[tuple[str, int], tuple[int, bytes]]:
+    """(code, rev) -> (crc32, sha1) parsed from source/rom_known.c, the one table (never a copy).
+
+    Parses the table body only and cross-checks the row count against the row openers and the
+    provenance tags; a row the pattern cannot read raises FuseError(E_IO), never a silent drop."""
+    text = open(c_path, encoding="utf-8").read()
+    start, end = text.find("k_known[] = {"), text.find("#define K_NKNOWN")
+    if start < 0 or end < start:
+        raise FuseError(E_IO, f"{c_path}: known-dump table not found")
+    body = text[start:end]
+    rows = re.findall(r'\{\s*"(\w{4})",\s*(\d+),\s*0x([0-9A-Fa-f]{8})[uU]?,\s*\{([^}]*)\}', body)
+    openers = len(re.findall(r'\{\s*"\w{4}"', body))
+    tags = len(re.findall(r'/\* (?:own dump|public reference) \*/', body))
+    known = {}
+    for code, rev, crc, sha in rows:
+        digest = bytes(int(b, 16) for b in re.findall(r"0x([0-9A-Fa-f]{2})", sha))
+        if len(digest) != 20:
+            raise FuseError(E_IO, f"{c_path}: a row of the table has a bad SHA-1 length")
+        known[(code, int(rev))] = (int(crc, 16), digest)
+    if not (len(rows) == openers == tags == len(known)):
+        raise FuseError(E_IO, f"{c_path}: the known-dump table did not parse row for row")
+    return known
+
+
+def check_exact(rom: bytes) -> None:
+    """9b-6d: after the size and header checks, the whole file must be a row of the table."""
+    key = (bytes(rom[0xAC:0xB0]).decode("latin-1"), rom[0xBC])
+    row = load_known().get(key)
+    crc = zlib.crc32(rom) & 0xFFFFFFFF
+    if row is None or row != (crc, hashlib.sha1(rom).digest()):
+        raise FuseError(E_NOT_EXACT, f"Not an exact dump (file CRC32 {crc:08X}).\n"
+                        "Use an unmodified dump of your own cartridge.")
+
+
 def check_tables(c_path: str) -> int:
-    """Drift guard: the tables above must equal the ones in rom_map.c."""
+    """Drift guard: the tables above must equal the ones in rom_map.c; the known-dump table must
+    list only supported revisions."""
     text = open(c_path, encoding="utf-8").read()
     rows = re.findall(r'\{\s*"(\w{4})",\s*(\d+),\s*ROM_(\w+),', text)
     titles = re.findall(r'\[ROM_(\w+)\]\s*=\s*"([^"]{12})"', text)
@@ -138,6 +177,10 @@ def check_tables(c_path: str) -> int:
     got_t = {k: t.encode() for k, t in titles}
     if got_v != VERSIONS or got_t != TITLES:
         print(f"fuse_rom: tables DRIFT from {c_path}", file=sys.stderr)
+        return E_IO
+    known_c = os.path.join(os.path.dirname(os.path.abspath(c_path)), "rom_known.c")
+    if not set(load_known(known_c)) <= set(VERSIONS):
+        print(f"fuse_rom: {known_c} lists a revision rom_map.c does not support", file=sys.stderr)
         return E_IO
     print("tables match rom_map.c")
     return OK
@@ -208,6 +251,7 @@ def fuse(app_path: str, rom_path: str, out_path: str | None, force: bool) -> int
         raise FuseError(E_BIG, "The image would be over 20 MiB; this PokeLinkSim build is too large to fuse.")
     if MAGIC in rom:
         raise FuseError(E_MAGIC, "The game file contains PokeLinkSim's record marker; it cannot be fused.")
+    check_exact(rom)   # last refusal: size (7), header (2), marker (6) first, then the exact-dump class
     write_record(app, rec, rom_off, ROM_BYTES)
     image = bytes(app) + b"\xff" * (rom_off - app_len) + rom + b"\xff" * TAIL
     guard_out(out)

@@ -19,4 +19,8 @@ uint8_t* app_entries_tail(uint32_t need);
 /* True while the canary is intact AND no rescan happened since the borrow. */
 bool     app_entries_canary_ok(void);
 
+/* The 128 KiB save buffer (g_save), borrowed by the fuse screens (Settings only). Clears the notes about
+ * who owned it (g_loaded, g_loaded_side, the panel cache). NULL under PLS_TURBO. *cap = its size. */
+uint8_t* app_borrow_save(uint32_t* cap);
+
 #endif

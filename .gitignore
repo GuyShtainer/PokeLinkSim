@@ -37,10 +37,12 @@ pokelinksim_log.txt
 !/tests/host_*.c
 !/tests/host_*.h
 
-# Built ROM is NOT committed: it embeds locally-generated ripped sprites, so it ships
-# only as a GitHub Release asset — the same policy as the PokeDNA repo. Build it
-# locally (make rebuild / ./build.sh) and upload the .gba to a release.
+# Built ROMs are never committed: PokeLinkSim-artless.gba is built locally (make rebuild /
+# ./build.sh) and ships only as a GitHub Release asset; PokeLinkSim.gba is a fused file that
+# contains the user's own game and is never committed, uploaded or shared.
 *.gba
+*.partial.gba
+*.gba.tmp
 
 # Source art for icon generation (generated into source/mon_icons.c, which IS committed)
 Gen 3 Sprite Pack V1/
@@ -73,6 +75,7 @@ docs/plans/
 
 # VSD harness / host tools (lane vsd)
 build-vsd/
+build-vsd-pr/
 build-probe/
 PokeLinkSim-probe.*
 *-vsd.*

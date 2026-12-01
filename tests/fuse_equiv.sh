@@ -77,6 +77,17 @@ if [ -n "$FIRST" ]; then
   parity refuse_fused_input_without_force 3 "$CLEAN" "$FIRST"
   mut grow "$APP" "$S/big.gba"; "${ST[@]}" "$S/big.gba";                parity refuse_over_limit 4 "$S/big.gba" "$FIRST"
   rm -f "$S"/{trunc,retitle,ver,magic,unst,big}.gba "$S"/pat_*.gba
+  # F3c (9b-6d): one flipped byte outside the header -> its own exit code (9), OUT untouched.
+  # Script only: the C host has no table; the cart's check is the pre-pass (rom_known_match).
+  cp "$FIRST" "$S/flip.gba"; printf '\x5A' | dd of="$S/flip.gba" bs=1 seek=4194304 conv=notrunc 2>/dev/null
+  cmp -s "$FIRST" "$S/flip.gba" && fail refuse_not_exact_dump "scratch copy was not changed"
+  mkdir -p "$S/ne"; printf 'keep' > "$S/ne/out.gba"
+  r=$(rc "${FR[@]}" "$APP" "$S/flip.gba" -o "$S/ne/out.gba")
+  msg=$("${FR[@]}" "$APP" "$S/flip.gba" -o "$S/ne/out.gba" 2>&1 >/dev/null || true)
+  if [ "$r" = 9 ] && [ "$(cat "$S/ne/out.gba")" = keep ] && [ "$(ls "$S/ne")" = "out.gba" ] \
+     && grep -q 'Not an exact dump' <<<"$msg" && grep -q '^Use an unmodified dump of your own cartridge\.$' <<<"$msg"
+  then pass refuse_not_exact_dump; else fail refuse_not_exact_dump "rc=$r or OUT/message wrong"; fi
+  rm -rf "$S/flip.gba" "$S/ne"
 
   # --force on a fused input equals a clean fuse
   "${FR[@]}" --force "$CLEAN" "$FIRST" -o "$S/forced.gba" >/dev/null 2>&1 && cmp -s "$S/forced.gba" "$CLEAN" \
@@ -137,6 +148,9 @@ r=$(rc "${FR[@]}" --check "$APP"); [ "$r" = 0 ] && "${FR[@]}" --check "$APP" | g
 r=$(rc "${FR[@]}" --tables-from "$ROOT/source/rom_map.c"); [ "$r" = 0 ] && pass drift_guard_matches || fail drift_guard_matches "rc=$r"
 sed 's/{ "AXVE", 1,/{ "AXVE", 7,/' "$ROOT/source/rom_map.c" > "$S/rom_map_drift.c"
 r=$(rc "${FR[@]}" --tables-from "$S/rom_map_drift.c"); [ "$r" != 0 ] && pass drift_guard_catches_drift || fail drift_guard_catches_drift "rc=$r"
+mkdir "$S/kd"; cp "$ROOT/source/rom_map.c" "$S/kd/rom_map.c"
+sed '20s/, 0x/, /' "$ROOT/source/rom_known.c" > "$S/kd/rom_known.c"   # the first row's CRC literal no longer parses
+r=$(rc "${FR[@]}" --tables-from "$S/kd/rom_map.c"); [ "$r" != 0 ] && pass drift_known_row_dropped || fail drift_known_row_dropped "rc=$r"
 cd "$ROOT"
 if git check-ignore -q x.partial.gba && git check-ignore -q x.gba.tmp && git check-ignore -q a.vram \
    && git check-ignore -q a.oam && git check-ignore -q a.pal; then pass gitignore_covers_fuse_temp_files
