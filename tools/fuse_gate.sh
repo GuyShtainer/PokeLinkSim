@@ -31,6 +31,10 @@ PY="$(command -v python3)"
 SCR="$(mktemp -d "${TMPDIR:-/tmp}/fuse-gate-$LANE.XXXXXX")"
 trap 'rm -rf "${SCR:?}"' EXIT
 export FUSE_SCRATCH="$SCR" FUSE_BIN_DIR="$SCR/bin"
+# Per-run host binaries: never the shared /tmp/vsd_img (another project's gate rebuilt it without
+# `cat` on 2026-12-01 and turned F2 E1 RED). tui_gate sets its own; these cover the F2+ steps.
+mkdir -p "$SCR/bin"
+export VSD_IMG_BIN="$SCR/bin/vsd_img" VSD_HVSDIMG_BIN="$SCR/bin/hvsdimg" MK_EVO_BIN="$SCR/bin/mk_evo_fixture"
 STEP=start
 red() { echo "GATE RED $LANE: $STEP"; exit 1; }
 trap 'red' ERR
@@ -190,6 +194,7 @@ planted OUT_GUARD out_artless_kept_fat32
 # tail-pad variants, and the planted-red (fused dumps must DIFFER from the artless no-art dumps).
 # Fused images and card copies live under $SCR only and are removed per run. Prints "GAMES n/5".
 step "F2 E1 same picture (fused vs SD art, 5 games)"
+sh tools/build_vsd_host.sh >/dev/null
 for c in card-noanim card-rom-Emerald card-rom-Emerald-noanim card-rom-Ruby card-rom-Ruby-noanim \
          card-rom-Sapphire card-rom-Sapphire-noanim card-rom-FireRed card-rom-FireRed-noanim \
          card-rom-LeafGreen card-rom-LeafGreen-noanim; do
