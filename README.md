@@ -35,6 +35,10 @@ party or any of the 14 PC boxes** (press **L/R** to switch) — trading a PC mon
 a party mon is hardware-validated. Builds clean; the pure-C cores are covered by
 PC-runnable unit tests (`tests/host_test.c`).
 
+> **Not yet tested on real hardware:** the new trade screens (trade list of six, crossing
+> animation, confirm screen, picker data panel) and **Fuse your own game** below. They pass
+> every emulator test on all five Gen-3 games, but have not yet run on a cartridge.
+
 > **Future work**
 > - Trade Pokémon to/from a **computer** over a link (not just cart-to-cart on the
 >   SD card). The in-game **PC boxes** are already supported on both sides.
@@ -130,6 +134,8 @@ Without one you get text chips, a grass backdrop and an arrow. SELECT on the row
 The tool accepts only unmodified dumps of the supported cartridges, for the Art ROM and for fusing.
 
 ### Fuse your own game (optional)
+*Not yet tested on real hardware (emulator-tested on all five Gen-3 games).*
+
 You can build a copy of PokeLinkSim with your own Gen-3 game inside it, so screens draw faster and no Art ROM is needed on the card. Use a ROM you dumped yourself from a cartridge you own. PokeLinkSim does not include, download or link to any game data, and this project can't help you get a ROM.
 
 The fused file contains a complete copy of your game. Keep it on your own devices. Don't share or upload it anywhere, including in issues on this repository.
