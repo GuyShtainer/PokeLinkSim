@@ -96,6 +96,8 @@ docs/status/
 docs/map/
 docs/archive/
 docs/hours.tsv
+docs/briefs/
+tmp/
 docs/progress.html
 /tools/status_check.py
 /tools/map_check.py
