@@ -35,18 +35,27 @@ party or any of the 14 PC boxes** (press **L/R** to switch) — trading a PC mon
 a party mon is hardware-validated. Builds clean; the pure-C cores are covered by
 PC-runnable unit tests (`tests/host_test.c`).
 
-### Caveats: read before you use it on saves you care about
+### What is tested, and how
 
-- **Tested on real hardware:** Record Mixing and 1-for-1 trading (party or PC box), on one
-  Game Boy Advance SP with an EZ-Flash Omega DE. Nothing else has run on a cartridge yet.
-- **Not yet tested on real hardware** (they pass every emulator test on all five Gen-3 games,
-  but the flashcart's SD card is not emulated):
-  - the new trade screens: trade list of up to six pairs, crossing animation, confirm screen,
-    picker data panel, and trades of more than one Pokémon at once;
-  - trade evolution on a cartridge;
-  - **Fuse your own game** (below), on the Omega and from a computer;
-  - **Art ROM** read from a real SD card (box icons, wallpapers, the icons' pose animation);
-  - EverDrive GBA X5 support.
+**Tested on real hardware** (one Game Boy Advance SP with an EZ-Flash Omega DE):
+- Record Mixing.
+- 1-for-1 trading, from the party or a PC box.
+
+**Tested in the emulator** (mGBA runs the real app with a simulated SD card; every step is
+scripted and the saves it writes are checked against known-good results), not yet run on a
+cartridge:
+- the new trade screens: trade list of up to six pairs, crossing animation, confirm screen,
+  picker data panel, and trades of more than one Pokémon at once;
+- trade evolution;
+- **Fuse your own game** (below), on the Omega and from a computer, with all five Gen-3 games;
+- **Art ROM** read from the SD card: box icons, wallpapers, the icons' pose animation.
+
+**Only a cartridge can test** the parts the emulator replaces: the flashcart's own SD-card
+driver and the Omega loading a 17 MB fused file. **EverDrive GBA X5** support has not been
+tested on hardware.
+
+### Caveats
+
 - **Writing is Omega DE only.** On an EverDrive the tool only reads; it never writes a save.
   Other EZ-Flash models have not been tried.
 - **Keep your own backup.** Every write makes a `.bak` of each save first and reads the result
@@ -156,7 +165,7 @@ Without one you get text chips, a grass backdrop and an arrow. SELECT on the row
 The tool accepts only unmodified dumps of the supported cartridges, for the Art ROM and for fusing.
 
 ### Fuse your own game (optional)
-*Not yet tested on real hardware (emulator-tested on all five Gen-3 games).*
+*Tested in the emulator on all five Gen-3 games; not yet run on a cartridge.*
 
 You can build a copy of PokeLinkSim with your own Gen-3 game inside it, so screens draw faster and no Art ROM is needed on the card. Use a ROM you dumped yourself from a cartridge you own. PokeLinkSim does not include, download or link to any game data, and this project can't help you get a ROM.
 
