@@ -35,9 +35,31 @@ party or any of the 14 PC boxes** (press **L/R** to switch) — trading a PC mon
 a party mon is hardware-validated. Builds clean; the pure-C cores are covered by
 PC-runnable unit tests (`tests/host_test.c`).
 
-> **Not yet tested on real hardware:** the new trade screens (trade list of six, crossing
-> animation, confirm screen, picker data panel) and **Fuse your own game** below. They pass
-> every emulator test on all five Gen-3 games, but have not yet run on a cartridge.
+### Caveats: read before you use it on saves you care about
+
+- **Tested on real hardware:** Record Mixing and 1-for-1 trading (party or PC box), on one
+  Game Boy Advance SP with an EZ-Flash Omega DE. Nothing else has run on a cartridge yet.
+- **Not yet tested on real hardware** (they pass every emulator test on all five Gen-3 games,
+  but the flashcart's SD card is not emulated):
+  - the new trade screens: trade list of up to six pairs, crossing animation, confirm screen,
+    picker data panel, and trades of more than one Pokémon at once;
+  - trade evolution on a cartridge;
+  - **Fuse your own game** (below), on the Omega and from a computer;
+  - **Art ROM** read from a real SD card (box icons, wallpapers, the icons' pose animation);
+  - EverDrive GBA X5 support.
+- **Writing is Omega DE only.** On an EverDrive the tool only reads; it never writes a save.
+  Other EZ-Flash models have not been tried.
+- **Keep your own backup.** Every write makes a `.bak` of each save first and reads the result
+  back before it replaces anything, but copy your saves to a computer before you trade or mix.
+- **Art needs an unmodified dump** of a retail Gen-3 cartridge; ROM hacks and patched files
+  are refused for the Art ROM and for fusing.
+- **FireRed and LeafGreen** look the same inside a save, and so do **Ruby and Sapphire**. The
+  trade screens take the game's name from the file name (e.g. `FireRed.sav`) and otherwise show
+  "FireRed/LeafGreen" or "Ruby/Sapphire".
+- **Known display bugs** (cosmetic, none touch a save): dates show commas instead of slashes;
+  on the summary the ability text overlaps its label; some Settings text collides or wraps
+  mid-word; a list menu shows stray glyphs; the left info panel tears for one frame per
+  Pokémon; without art the Record Mix picker draws no name chips.
 
 > **Future work**
 > - Trade Pokémon to/from a **computer** over a link (not just cart-to-cart on the
@@ -171,7 +193,7 @@ The fused file contains a complete copy of your game. Keep it on your own device
 > The mixed secret bases reflect each save's **current** party (the tool syncs
 > the base team from the live party, minus any you unchecked), and the flashcart's
 > RTC sets the written files' timestamps.
-6. After a run, pull the SD and read `/pokelinksim_log.txt` — it captures everything
+6. After a run, pull the SD and read `/pokelinksim/log.txt` — it captures everything
    the app did (handy for debugging on hardware).
 
 ---
@@ -183,7 +205,7 @@ Every step is logged to three places at once:
 - **On screen** — the running log/status is drawn with tonc's text engine.
 - **mGBA console** — if launched under mGBA, lines go to its debug log
   (auto-detected; ignored on hardware).
-- **SD card** — flushed to `/pokelinksim_log.txt`, the persistent artifact you read
+- **SD card** — flushed to `/pokelinksim/log.txt`, the persistent artifact you read
   back after testing on the real cart.
 
 See `source/log.*`.
